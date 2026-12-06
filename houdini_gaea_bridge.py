@@ -1874,11 +1874,18 @@ def _export_heightfield(source_node, input_path, encoding, image_size,
                 )
             label_parm.set(target)
 
+        check_disk_space(target, image_size, data_type)
         _press_first_available(
             export_node,
             OUTPUT_EXECUTE_PARM_CANDIDATES,
             ("Save to Disk", "Render", "Execute"),
         )
+        # A failed write (a full disk, a locked file) is not an error of the
+        # node, only a warning: without this the export would go on with a
+        # truncated file that Gaea reads as a flat terrain.
+        failure = write_failure(export_node.warnings() + export_node.errors())
+        if failure:
+            raise RuntimeError("Houdini could not write {}: {}".format(target, failure))
     finally:
         export_node.destroy()
 
@@ -1898,12 +1905,103 @@ def _export_heightfield(source_node, input_path, encoding, image_size,
     if os.path.getsize(input_path) == 0:
         raise RuntimeError("Houdini created an empty input EXR: {}".format(input_path))
     flat = encoding["max_value"] < 1e-9
+    if verify and tool is not None:
+        # Every export: the values in the file (0.2 s at 4K with oiiotool).
+        problem = check_values(_image_range(tool, input_path), encoding)
+        if problem:
+            raise RuntimeError("The exported {} is wrong: {}".format(
+                os.path.basename(input_path), problem))
     key = (image_format, data_type, houdini_version_string())
-    if verify and key not in _VERIFIED_EXPORTS:
+    if verify and (tool is None or key not in _VERIFIED_EXPORTS):
+        # The layout (which channel, orientation) read back by Houdini itself:
+        # once per session, every time without oiiotool.
         _verify_export(parent, input_path, encoding, flat=flat)
         if not flat:  # a flat terrain proves nothing about the layout
             _VERIFIED_EXPORTS.add(key)
     return image_format, data_type
+
+
+# While an input is written, up to ~4 copies of its uncompressed size are on
+# disk at once (HeightField Output's file, OpenImageIO's scanline cache, the
+# one-channel copy and the renamed file), plus a margin.
+DISK_SPACE_FACTOR = 4
+DISK_SPACE_MARGIN = 256 * 1024 * 1024
+BYTES_PER_VALUE = {"fp32": 4, "fp16": 2, "i16": 2, "i8": 1}
+
+
+def check_disk_space(path, image_size, data_type="fp32", free=None):
+    """Raise a clear error when ``path``'s drive can't hold the file about to be
+    written (see DISK_SPACE_FACTOR). ``free``: bytes free, for tests (default:
+    the drive's)."""
+    folder = os.path.dirname(os.path.abspath(path)) or "."
+    if free is None:
+        try:
+            free = shutil.disk_usage(folder).free
+        except OSError:
+            return
+    need = int(image_size[0]) * int(image_size[1]) * DISK_SPACE_FACTOR * \
+        BYTES_PER_VALUE.get(data_type, 4) + DISK_SPACE_MARGIN
+    if free < need:
+        raise RuntimeError(
+            "Not enough disk space to export to {}: about {} needed, {} free. Free some "
+            "space on that drive (Clear Cache on bridge nodes you don't use frees "
+            "their files), or lower Export Resolution.".format(
+                folder, format_size(need), format_size(free)))
+
+
+def write_failure(messages):
+    """The messages of a node that tell a file write failed ("" if none)."""
+    bad = [str(m).strip() for m in messages
+           if any(word in str(m).lower() for word in
+                  ("render failed", "failed to", "no space", "could not create",
+                   "error writing", "file output failed"))]
+    return " ".join(" ".join(bad).split())[:400]
+
+
+def _image_range(tool, path):
+    """(min, max) of an image's first channel with oiiotool, or None."""
+    kwargs = {"capture_output": True, "text": True}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run([tool, "--stats", path], **kwargs)
+    except OSError:
+        return None
+    return parse_stats_range(result.stdout) if result.returncode == 0 else None
+
+
+def parse_stats_range(text):
+    """(min, max) of the first channel from ``oiiotool --stats`` output."""
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        for key in ("Min", "Max"):
+            if line.startswith("Stats {}:".format(key)):
+                try:
+                    values[key] = float(line.split(":", 1)[1].split()[0])
+                except (IndexError, ValueError):
+                    pass
+    if "Min" in values and "Max" in values:
+        return values["Min"], values["Max"]
+    return None
+
+
+def check_values(value_range, encoding):
+    """Why an exported height file can't be right ("" when it can): unreadable,
+    constant though the terrain isn't flat, or outside the encoded 0..peak."""
+    if value_range is None:
+        return "it can't be read (truncated? check the free disk space)"
+    low, high = value_range
+    expected = float(encoding["max_value"])
+    if expected < 1e-9:
+        return ""  # a flat terrain is a constant
+    tolerance = 0.05 * max(expected, 0.01) + 0.002
+    if high - low < 1e-6:
+        return ("all values are {:.4f} though the terrain isn't flat (a failed write; "
+                "check the free disk space)".format(low))
+    if low < -tolerance or high > expected + tolerance or high < 0.5 * expected:
+        return "values {:.4f}..{:.4f}, expected 0..{:.4f}".format(low, high, expected)
+    return ""
 
 
 def _volume_ranges(geometry):
@@ -2148,6 +2246,17 @@ def _require_node(source_node):
         raise TypeError("source_node must be a Houdini hou.Node")
 
 
+def _stored_input_ok(config, encoding):
+    """False when the input EXR from the last export is missing or doesn't hold
+    the terrain (see check_values). Without oiiotool it is trusted."""
+    if not os.path.isfile(config.input_path):
+        return False
+    tool = oiiotool_path()
+    if tool is None:
+        return True
+    return check_values(_image_range(tool, config.input_path), encoding) == ""
+
+
 def export_for_gaea(source_node, config=None, use_cache=True, mask_node=None,
                     extra_mask_nodes=None):
     """Write the HeightField and the mask to the input EXRs and record a manifest.
@@ -2198,7 +2307,12 @@ def _export_with_mask(source_node, config, use_cache, mask, extras=None):
         config.input_path, config.downsample, config.output_maps, content_hash
     )
 
-    if use_cache and os.path.isfile(config.mask_input_path) and all(
+    # The input on disk must really hold the terrain before the cache or the
+    # reuse below trusts it: an earlier export may have been cut short (a full
+    # disk) and left a flat file behind. 0.2 s at 4K with oiiotool.
+    stored_input_ok = _stored_input_ok(config, encoding)
+
+    if use_cache and stored_input_ok and os.path.isfile(config.mask_input_path) and all(
             os.path.isfile(path) for path in extra_paths.values()) and \
             is_cache_valid(config, content_hash):
         return {
@@ -2217,6 +2331,8 @@ def _export_with_mask(source_node, config, use_cache, mask, extras=None):
                       extra_hashes)
     reuse = reusable_inputs(previous, keys, dict(
         extra_paths, height=config.input_path, mask=config.mask_input_path))
+    if not stored_input_ok:
+        reuse.discard("height")
     if "height" not in reuse:
         _export_heightfield(source_node, config.input_path, encoding, image_size,
                             data_type=HEIGHT_EXR_TYPE)

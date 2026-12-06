@@ -85,7 +85,7 @@ Tabs (each has the same Build | Build Chain | Cancel row and Status):
   locked until the import). SuperColor shows the chosen palette (read from Gaea's
   `Resources/Color/*.clut`); **Choose Palette...** opens a window with every palette
   of the Library as a thumbnail, a click picks it.
-- **Tint** (erosion nodes) — *Build Tint* (off by default) builds `output_tint_combine`
+- **Tint** (Erosion2 / Erosion) — *Build Tint* (off by default) builds `output_tint_combine`
   with the project's own Tint settings; off, the tint nodes are left out of the build
   entirely. **Show / Hide Tint** turns the Terrain output into the same colored mesh as
   the SuperColor node (*Color Mode*, *Mesh Resolution*); hidden, it is the plain

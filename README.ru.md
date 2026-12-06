@@ -84,7 +84,7 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
   заблокирована до импорта). У SuperColor видна выбранная палитра (читается из
   `Resources/Color/*.clut` Gaea); **Choose Palette...** открывает окно со всеми
   палитрами библиотеки в виде миниатюр, клик выбирает.
-- **Tint** (эрозионные ноды) — *Build Tint* (по умолчанию выключена) собирает
+- **Tint** (Erosion2 / Erosion) — *Build Tint* (по умолчанию выключена) собирает
   `output_tint_combine` с настройками Tint из самого проекта; без галки ноды тинта в
   сборку не попадают вообще. **Show / Hide Tint** превращает выход Terrain в такой же
   цветной меш, как у ноды SuperColor (*Color Mode*, *Mesh Resolution*); в скрытом

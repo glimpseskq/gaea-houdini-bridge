@@ -64,9 +64,9 @@ ASSETS = {
                    "label": "Gaea SuperColor Bridge", "node_name": None,
                    "profile": "color"},
     # Talus erosion: same as the erosion bridges, but only Wear and Deposits
-    # (no Flow), so three outputs: Terrain, Wear, Sediment.
+    # (no Flow), so three outputs: Terrain, Wear, Deposits; no Tint tab.
     "Thermal2": {"type_name": "gaea_thermal2_bridge", "label": "Gaea Thermal2 Bridge",
-                 "node_name": None, "profile": "erosion"},
+                 "node_name": None, "profile": "erosion", "tint": False},
 }
 ASSET_TYPE_NAME = ASSETS["Erosion2"]["type_name"]
 ASSET_LABEL = ASSETS["Erosion2"]["label"]
@@ -84,6 +84,13 @@ MASK_INFO = {
 # The node tab is called "Erosion" on the two hydraulic erosion bridges (their
 # parameter names predate the other kinds), else after the Gaea node.
 EROSION_TAB_KINDS = ("Erosion2", "Erosion")
+
+
+def _has_tint(node_kind):
+    """Erosion-profile bridges have the Tint tab (Build / Show Tint) unless
+    their ASSETS entry says "tint": False (Thermal2)."""
+    info = ASSETS[node_kind]
+    return info["profile"] == "erosion" and info.get("tint", True)
 
 
 def _mask_layers(node_kind):
@@ -414,8 +421,9 @@ def _switch(parent, name, inputs, index_expr):
     return node
 
 
-def _build_network(subnet, layers=MASK_LAYERS):
-    """Erosion profile: height + one output per mask in ``layers``."""
+def _build_network(subnet, layers=MASK_LAYERS, tint=True):
+    """Erosion profile: height + one output per mask in ``layers``; ``tint``:
+    the Show / Hide Tint branch on the Terrain output."""
     source = subnet.indirectInputs()[0]
 
     # Gaea's maps on one HeightField: height, then each mask found.
@@ -475,7 +483,7 @@ def _build_network(subnet, layers=MASK_LAYERS):
         # The layers are already on the input's grid (to_input_grid above).
         result = _switch(subnet, name.lower() + "_imported_switch", (source, branch),
                          'ch("../_imported")')
-        if index == 0:
+        if index == 0 and tint:
             # Show / Hide Tint: the Terrain output becomes the same colored mesh
             # as the SuperColor bridge's output 1 (polygons + the Tint map as a
             # texture or as Cd); hidden, it stays the plain HeightField.
@@ -950,7 +958,8 @@ def _build_parm_template_group(node_kind="Erosion2"):
     if profile == "color":
         g.append(_color_tab())
     else:
-        g.append(_tint_tab())
+        if _has_tint(node_kind):
+            g.append(_tint_tab())
         g.append(_layers_tab(node_kind))
 
     g.append(_paths_tab(node_kind))
@@ -977,11 +986,12 @@ def _build_parm_template_group(node_kind="Erosion2"):
             g.append(_hidden(hou.StringParmTemplate(
                 "_{}_file".format(layer), layer + " file", 1, default_value=("",))))
     else:
-        g.append(_hidden(hou.StringParmTemplate("_tint_file", "Tint map", 1,
-                                                default_value=("",))))
-        # Tint display state, set only by Show / Hide Tint.
-        g.append(_hidden(hou.ToggleParmTemplate("show_tint", "Tint shown",
-                                                default_value=False)))
+        if _has_tint(node_kind):
+            g.append(_hidden(hou.StringParmTemplate("_tint_file", "Tint map", 1,
+                                                    default_value=("",))))
+            # Tint display state, set only by Show / Hide Tint.
+            g.append(_hidden(hou.ToggleParmTemplate("show_tint", "Tint shown",
+                                                    default_value=False)))
         for layer in ("height",) + _mask_layers(node_kind):
             g.append(_hidden(hou.StringParmTemplate(
                 "_{}_file".format(layer), layer + " file", 1, default_value=("",))))
@@ -1107,7 +1117,7 @@ def build(install_dir=None, node_kind="Erosion2"):
         if color:
             _build_color_network(subnet)
         else:
-            _build_network(subnet, _mask_layers(node_kind))
+            _build_network(subnet, _mask_layers(node_kind), tint=_has_tint(node_kind))
 
         if install_dir is None:
             install_dir = os.path.join(

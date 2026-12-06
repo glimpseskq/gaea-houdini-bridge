@@ -1286,6 +1286,52 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(ghb._is_within(os.path.dirname(self.tmp), self.tmp))
 
 
+class ExportGuardTests(unittest.TestCase):
+    """A failed or truncated export never reaches Gaea as a flat terrain."""
+
+    ENC = {"offset": -105.0, "span": 628.0, "max_value": 0.25}
+
+    def test_parse_stats(self):
+        text = ("x.exr : 5024 x 5024, 1 channel, float openexr\n"
+                "    Stats Min: 0.000000 (float)\n    Stats Max: 0.250100 (float)\n"
+                "    Stats Avg: 0.1 (float)\n")
+        self.assertEqual(ghb.parse_stats_range(text), (0.0, 0.2501))
+        rgb = "    Stats Min: 0.1 0.1 0.1 (float)\n    Stats Max: 0.2 0.2 0.2 (float)\n"
+        self.assertEqual(ghb.parse_stats_range(rgb), (0.1, 0.2))
+        self.assertIsNone(ghb.parse_stats_range("oiiotool ERROR: read"))
+
+    def test_check_values(self):
+        self.assertEqual(ghb.check_values((0.0, 0.25), self.ENC), "")
+        # The user's failed Thermal2 export: all zeros for a 157 m relief.
+        self.assertIn("all values are 0.0000", ghb.check_values((0.0, 0.0), self.ENC))
+        self.assertIn("can't be read", ghb.check_values(None, self.ENC))
+        self.assertIn("expected 0..0.2500", ghb.check_values((0.0, 0.9), self.ENC))
+        self.assertIn("expected", ghb.check_values((0.0, 0.05), self.ENC))  # too low
+        flat = dict(self.ENC, max_value=0.0)
+        self.assertEqual(ghb.check_values((0.0, 0.0), flat), "")
+
+    def test_write_failure_messages(self):
+        warnings = ("Cook error in input: flip1.",
+                    'Failed closing file "x.exr : No space left on device".',
+                    "Render failed.")
+        message = ghb.write_failure(warnings)
+        self.assertIn("No space left on device", message)
+        self.assertIn("Render failed", message)
+        self.assertEqual(ghb.write_failure(("Some harmless note.",)), "")
+        self.assertEqual(ghb.write_failure(()), "")
+
+    def test_disk_space(self):
+        path = os.path.join(tempfile.gettempdir(), "input_height.exr")
+        ghb.check_disk_space(path, (5024, 5024), "fp32", free=10 * 1024 ** 3)
+        # The user's failed export: 5024 x 5024 float with ~0.49 GB free.
+        with self.assertRaises(RuntimeError) as raised:
+            ghb.check_disk_space(path, (5024, 5024), "fp32", free=500 * 1024 ** 2)
+        self.assertIn("Not enough disk space", str(raised.exception))
+        self.assertIn("500.0 MB free", str(raised.exception))
+        # a half-float mask needs half as much data
+        ghb.check_disk_space(path, (5024, 5024), "fp16", free=500 * 1024 ** 2)
+
+
 class FootprintTests(unittest.TestCase):
     """Where the import puts Gaea's square result back."""
 
