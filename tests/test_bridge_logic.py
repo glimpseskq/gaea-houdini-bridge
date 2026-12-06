@@ -566,6 +566,55 @@ class Thermal2Tests(unittest.TestCase):
         self.assertEqual(len(mask), 1)
         self.assertTrue(ghb._same_path(mask[0]["FileName"], self.cfg.mask_input_path))
 
+    def _project_with_sediment_removal(self):
+        self._project()
+        with open(self.cfg.gaea_project, encoding="utf-8") as handle:
+            data = json.load(handle)
+        nodes = data["Assets"]["$values"][0]["Terrain"]["Nodes"]
+        nodes["9"] = {"$type": "QuadSpinner.Gaea.Nodes.File, Gaea.Nodes", "Id": 9,
+                      "FileName": None}
+        nodes["3"]["Ports"]["$values"].append(
+            {"Name": "SedimentRemoval", "Record": {"From": 9, "ToPort": "SedimentRemoval"}})
+        with open(self.cfg.gaea_project, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+
+    def test_sediment_removal_input(self):
+        self.assertEqual([spec[0] for spec in ghb.extra_mask_inputs("Thermal2")],
+                         ["sediment_removal"])
+        self.assertEqual(ghb.extra_mask_inputs("Erosion2"), ())
+        path = self.cfg.extra_mask_paths["sediment_removal"]
+        self.assertEqual(os.path.basename(path), "input_sediment_removal.exr")
+        self._project_with_sediment_removal()
+        # The plain project doesn't load the bridge's files: both masks reported.
+        problems = ghb.check_project_paths(self.cfg)
+        self.assertTrue(any("Sediment Removal" in p for p in problems))
+        self.assertTrue(any("Mask port" in p for p in problems))
+        # The build copy points each File node at its own input.
+        copy = ghb.template_build_path(self.cfg)
+        changed = ghb.write_template_copy(self.cfg, copy)
+        self.assertIn("mask file", changed)
+        self.assertIn("sediment removal file", changed)
+        with open(copy, encoding="utf-8") as handle:
+            data = json.load(handle)
+        names = {n["Id"]: os.path.basename(str(n["FileName"]))
+                 for n in ghb._collect_nodes(data, "File", [])}
+        self.assertEqual(names, {1: "input_height.exr", 2: "input_mask.exr",
+                                 9: "input_sediment_removal.exr"})
+        self.cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(self.cfg), [])
+        # Its file is part of the cache.
+        _write(path)
+        self.assertIn(path, ghb.cache_files(self.cfg))
+
+    def test_input_keys_cover_extra_masks(self):
+        enc = {"offset": 0.0, "span": 100.0, "max_value": 0.5}
+        a = ghb.input_keys("h", enc, (64, 64), "m", {"sediment_removal": "s1"})
+        b = ghb.input_keys("h", enc, (64, 64), "m", {"sediment_removal": "s2"})
+        self.assertEqual(a["height"], b["height"])
+        self.assertEqual(a["mask"], b["mask"])
+        self.assertNotEqual(a["sediment_removal"], b["sediment_removal"])
+        self.assertNotIn("sediment_removal", ghb.input_keys("h", enc, (64, 64), "m"))
+
     @unittest.skipUnless(os.path.isfile(SAMPLE), "sample project not present")
     def test_sample_project(self):
         values = ghb.read_erosion_params(self.SAMPLE, kind="Thermal2")
@@ -1235,6 +1284,69 @@ class CleanupTests(unittest.TestCase):
     def test_is_within_helper(self):
         self.assertTrue(ghb._is_within(os.path.join(self.tmp, "a", "b"), self.tmp))
         self.assertFalse(ghb._is_within(os.path.dirname(self.tmp), self.tmp))
+
+
+class ExportGuardTests(unittest.TestCase):
+    """A failed or truncated export never reaches Gaea as a flat terrain."""
+
+    ENC = {"offset": -105.0, "span": 628.0, "max_value": 0.25}
+
+    def test_parse_stats(self):
+        text = ("x.exr : 5024 x 5024, 1 channel, float openexr\n"
+                "    Stats Min: 0.000000 (float)\n    Stats Max: 0.250100 (float)\n"
+                "    Stats Avg: 0.1 (float)\n")
+        self.assertEqual(ghb.parse_stats_range(text), (0.0, 0.2501))
+        rgb = "    Stats Min: 0.1 0.1 0.1 (float)\n    Stats Max: 0.2 0.2 0.2 (float)\n"
+        self.assertEqual(ghb.parse_stats_range(rgb), (0.1, 0.2))
+        self.assertIsNone(ghb.parse_stats_range("oiiotool ERROR: read"))
+
+    def test_check_values(self):
+        self.assertEqual(ghb.check_values((0.0, 0.25), self.ENC), "")
+        # The user's failed Thermal2 export: all zeros for a 157 m relief.
+        self.assertIn("all values are 0.0000", ghb.check_values((0.0, 0.0), self.ENC))
+        self.assertIn("can't be read", ghb.check_values(None, self.ENC))
+        self.assertIn("expected 0..0.2500", ghb.check_values((0.0, 0.9), self.ENC))
+        self.assertIn("expected", ghb.check_values((0.0, 0.05), self.ENC))  # too low
+        flat = dict(self.ENC, max_value=0.0)
+        self.assertEqual(ghb.check_values((0.0, 0.0), flat), "")
+
+    def test_write_failure_messages(self):
+        warnings = ("Cook error in input: flip1.",
+                    'Failed closing file "x.exr : No space left on device".',
+                    "Render failed.")
+        message = ghb.write_failure(warnings)
+        self.assertIn("No space left on device", message)
+        self.assertIn("Render failed", message)
+        self.assertEqual(ghb.write_failure(("Some harmless note.",)), "")
+        self.assertEqual(ghb.write_failure(()), "")
+
+    def test_disk_space(self):
+        path = os.path.join(tempfile.gettempdir(), "input_height.exr")
+        ghb.check_disk_space(path, (5024, 5024), "fp32", free=10 * 1024 ** 3)
+        # The user's failed export: 5024 x 5024 float with ~0.49 GB free.
+        with self.assertRaises(RuntimeError) as raised:
+            ghb.check_disk_space(path, (5024, 5024), "fp32", free=500 * 1024 ** 2)
+        self.assertIn("Not enough disk space", str(raised.exception))
+        self.assertIn("500.0 MB free", str(raised.exception))
+        # a half-float mask needs half as much data
+        ghb.check_disk_space(path, (5024, 5024), "fp16", free=500 * 1024 ** 2)
+
+
+class FootprintTests(unittest.TestCase):
+    """Where the import puts Gaea's square result back."""
+
+    def test_footprint_from_manifest(self):
+        manifest = {"footprint": {"center": [350.0, -150.0], "size": [2000.0, 1200.0]},
+                    "houdini_width": 2000.0}
+        self.assertEqual(ghb.footprint_from_manifest(manifest),
+                         (350.0, -150.0, 2000.0, 1200.0))
+
+    def test_older_manifest_falls_back_to_centered_square(self):
+        self.assertEqual(ghb.footprint_from_manifest({"houdini_width": 1500.0}),
+                         (0.0, 0.0, 1500.0, 1500.0))
+        self.assertEqual(ghb.footprint_from_manifest(None), (0.0, 0.0, 0.0, 0.0))
+        self.assertEqual(ghb.footprint_from_manifest({"footprint": {"center": [1]}}),
+                         (0.0, 0.0, 0.0, 0.0))
 
 
 class InputReuseTests(unittest.TestCase):

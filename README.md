@@ -16,7 +16,9 @@ Terrain + masks / color ◀── output/output_*.exr ◀───────�
 - **One button**: Build (export > Gaea > import), in the background; **Build Chain**
   builds every bridge node above in order, unchanged ones straight from the cache.
 - **Erosion nodes, four outputs**: Terrain, Flow, Wear, Sediment (masks ready for
-  HeightField nodes).
+  HeightField nodes); Thermal2 has three: Terrain, Wear, Deposits. Results land
+  exactly on the input HeightField (position, size, resolution), whatever Gaea
+  builds at.
 - **SuperColor node**: the color map as a textured mesh (or point colors) and as
   `color_r/g/b` HeightField layers; the chosen Gaea palette is previewed in Houdini.
 - **The Gaea node's parameters in Houdini**: change them and rebuild; the Gaea
@@ -51,7 +53,8 @@ Terrain + masks / color ◀── output/output_*.exr ◀───────�
 | Thermal2 Out / Wear / Deposits (no Flow) | `output_height` / `output_wear` / `output_sediment` |
 | color map (Tint nodes → Combine), optional | `output_tint_combine` |
 | SuperColor Out | `output_supercolor` |
-| Mask / AreaMask / Texture port ← second `File` node | loads `<Bridge Dir>/input_mask.exr` |
+| Mask / AreaMask / Texture port ← second `File` node | loads `<Bridge Dir>/input_mask.exr` (node input 2) |
+| Thermal2 SedimentRemoval port ← third `File` node | loads `<Bridge Dir>/input_sediment_removal.exr` (node input 3) |
 
 Export format EXR. The bridge builds a copy of the project and sets every path in it
 (input File, mask File, Export locations), so the saved project is never modified and
@@ -82,7 +85,7 @@ Tabs (each has the same Build | Build Chain | Cancel row and Status):
   locked until the import). SuperColor shows the chosen palette (read from Gaea's
   `Resources/Color/*.clut`); **Choose Palette...** opens a window with every palette
   of the Library as a thumbnail, a click picks it.
-- **Tint** (erosion nodes) — *Build Tint* (off by default) builds `output_tint_combine`
+- **Tint** (Erosion2 / Erosion) — *Build Tint* (off by default) builds `output_tint_combine`
   with the project's own Tint settings; off, the tint nodes are left out of the build
   entirely. **Show / Hide Tint** turns the Terrain output into the same colored mesh as
   the SuperColor node (*Color Mode*, *Mesh Resolution*); hidden, it is the plain

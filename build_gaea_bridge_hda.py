@@ -20,7 +20,10 @@ parameters; the network below reads them, so every mask setting on the node work
 live, without re-importing:
 
     input ─┬─────────────────────────────────────────────────────┐
-           └ height (Gaea or input) → flow → wear → sediment       │
+           └ Gaea height → flow → wear → sediment (file nodes)     │
+             → gaea_to_footprint (over the input's position/size)  │
+             → to_input_grid (Keep Input Resolution: the input's   │
+               voxel size and resolution) → height from input?     │
              → process (VEX: height scale; per mask normalize,     │
                remap, gamma, invert, strength) → blur per mask     │
              ├→ Show Mask into "mask", drop masks ── switch → output 1 "Terrain"
@@ -61,9 +64,9 @@ ASSETS = {
                    "label": "Gaea SuperColor Bridge", "node_name": None,
                    "profile": "color"},
     # Talus erosion: same as the erosion bridges, but only Wear and Deposits
-    # (no Flow), so three outputs: Terrain, Wear, Sediment.
+    # (no Flow), so three outputs: Terrain, Wear, Deposits; no Tint tab.
     "Thermal2": {"type_name": "gaea_thermal2_bridge", "label": "Gaea Thermal2 Bridge",
-                 "node_name": None, "profile": "erosion"},
+                 "node_name": None, "profile": "erosion", "tint": False},
 }
 ASSET_TYPE_NAME = ASSETS["Erosion2"]["type_name"]
 ASSET_LABEL = ASSETS["Erosion2"]["label"]
@@ -83,9 +86,36 @@ MASK_INFO = {
 EROSION_TAB_KINDS = ("Erosion2", "Erosion")
 
 
+def _has_tint(node_kind):
+    """Erosion-profile bridges have the Tint tab (Build / Show Tint) unless
+    their ASSETS entry says "tint": False (Thermal2)."""
+    info = ASSETS[node_kind]
+    return info["profile"] == "erosion" and info.get("tint", True)
+
+
 def _mask_layers(node_kind):
     """Mask layers of an erosion-profile bridge (Thermal2: wear, sediment)."""
     return ghb.mask_layers_for_kind(node_kind)
+
+
+# Nodes whose outputs are labelled with Gaea's own port names (Thermal2:
+# "Deposits"); the older bridges keep their labels (Sediment).
+GAEA_LABEL_KINDS = ("Thermal2",)
+
+
+def _mask_label(node_kind, layer):
+    """Label of a mask output / Gaea Layers folder."""
+    label, gaea_port, _ = MASK_INFO[layer]
+    return gaea_port if node_kind in GAEA_LABEL_KINDS else label
+
+
+def _input_labels(node_kind, color):
+    """The bridge node's input labels: terrain, main mask, extra masks."""
+    labels = ["HeightField", "Texture mask (optional)" if color else (
+        "Area Mask (optional)" if node_kind == "Thermal2" else "Mask (optional)")]
+    labels += ["{} mask (optional)".format(spec[4])
+               for spec in ghb.extra_mask_inputs(node_kind)]
+    return tuple(labels)
 
 
 # The callback snippets stored on the buttons. Button callbacks run in their own
@@ -332,10 +362,55 @@ def _file_node(parent, name, source, layer_type, layer, file_parm=None, channel=
     _setp(node, "doclampmin", 0, required=False)
     _setp(node, "doclampmax", 0, required=False)
     _setp(node, "heightscale", 1.0, required=False)
+    # A fixed size at the origin; _to_footprint stretches it over the input.
     _setp(node, "sizemethod", "size", required=False)
-    _setp(node, "size", 'if(ch("../_houdini_width") > 0, ch("../_houdini_width"), 1000)',
-          expression=True, required=False)
+    _setp(node, "size", GAEA_FILE_SIZE, required=False)
     return node
+
+
+# Gaea writes a square image stretched over the whole input terrain. The file
+# nodes read it as a GAEA_FILE_SIZE square at the origin; this transform puts it
+# over the input's footprint (center and size per axis, set on import), so an
+# input off the origin or not square lines up. Older imports without a footprint
+# fall back to a centered square of the Houdini width.
+GAEA_FILE_SIZE = 1000.0
+_FP_SIZE_EXPR = ('if(ch("../_fp_s{0}") > 0, ch("../_fp_s{0}"), '
+                 'if(ch("../_houdini_width") > 0, ch("../_houdini_width"), {1}))')
+
+
+def _to_footprint(subnet, stack, name):
+    """Transform the Gaea stack ``stack`` over the input's footprint."""
+    xform = subnet.createNode("xform", name)
+    xform.setInput(0, stack)
+    for axis, expr in (("x", 'ch("../_fp_cx")'), ("y", "0"), ("z", 'ch("../_fp_cz")')):
+        _setp(xform, "t" + axis, expr, expression=True)
+    for axis in ("x", "z"):
+        _setp(xform, "s" + axis, "({}) / {}".format(
+            _FP_SIZE_EXPR.format(axis, GAEA_FILE_SIZE), GAEA_FILE_SIZE), expression=True)
+    return xform
+
+
+def _layers_onto(subnet, target, source, name, layers="*"):
+    """HeightField Layer: ``source``'s ``layers`` resampled onto ``target``'s
+    grid (voxel size, resolution, position), replacing layers of that name."""
+    node = subnet.createNode("heightfield_layer", name)
+    node.setInput(0, target)
+    node.setInput(1, source)
+    _setp(node, "mode", "replace")
+    _setp(node, "layer", layers)
+    return node
+
+
+def _color_stack(subnet, prefix, file_parm):
+    """color_r / color_g / color_b layers of an RGB map (hidden _<file_parm>_file)
+    on their own HeightField, placed over the input's footprint."""
+    base = _file_node(subnet, prefix + "base", None, "heightfield", "height",
+                      file_parm=file_parm, channel="red")
+    prev = base
+    for channel, layer in COLOR_CHANNEL_LAYERS:
+        prev = _file_node(subnet, prefix + layer, prev, "mask", layer,
+                          file_parm=file_parm, channel=channel)
+    return _to_footprint(subnet, prev, prefix + "to_footprint")
 
 
 def _switch(parent, name, inputs, index_expr):
@@ -346,18 +421,28 @@ def _switch(parent, name, inputs, index_expr):
     return node
 
 
-def _build_network(subnet, layers=MASK_LAYERS):
-    """Erosion profile: height + one output per mask in ``layers``."""
+def _build_network(subnet, layers=MASK_LAYERS, tint=True):
+    """Erosion profile: height + one output per mask in ``layers``; ``tint``:
+    the Show / Hide Tint branch on the Terrain output."""
     source = subnet.indirectInputs()[0]
 
-    gaea_height = _file_node(subnet, "file_height", None, "heightfield", "height")
-    prev = _switch(subnet, "height_source_switch", (source, gaea_height),
-                   HEIGHT_FROM_GAEA_EXPR)
-
+    # Gaea's maps on one HeightField: height, then each mask found.
+    gaea = _file_node(subnet, "file_height", None, "heightfield", "height")
     for layer in layers:
-        file_node = _file_node(subnet, "file_" + layer, prev, "mask", layer)
-        prev = _switch(subnet, "use_" + layer, (prev, file_node),
+        file_node = _file_node(subnet, "file_" + layer, gaea, "mask", layer)
+        gaea = _switch(subnet, "use_" + layer, (gaea, file_node),
                        _has_layer_expr(layer))
+    placed = _to_footprint(subnet, gaea, "gaea_to_footprint")
+    # Keep Input Resolution: resample every Gaea layer onto the input
+    # HeightField's grid (its voxel size, resolution and position), whatever
+    # resolution Gaea built at; the input's own other layers stay.
+    on_grid = _layers_onto(subnet, source, placed, "to_input_grid")
+    prev = _switch(subnet, "input_grid_switch", (placed, on_grid),
+                   'ch("../keep_input_res")')
+    # Height Source = Input HeightField: the input's height with Gaea's masks.
+    input_height = _layers_onto(subnet, prev, source, "input_height", "height")
+    prev = _switch(subnet, "height_source_switch", (input_height, prev),
+                   HEIGHT_FROM_GAEA_EXPR)
 
     raw = subnet.createNode("null", "LAYERS_RAW")
     raw.setInput(0, prev)
@@ -395,27 +480,16 @@ def _build_network(subnet, layers=MASK_LAYERS):
             layer, "f@mask = f@{};\n".format(layer))))
 
     for index, (name, branch) in enumerate(branches):
+        # The layers are already on the input's grid (to_input_grid above).
         result = _switch(subnet, name.lower() + "_imported_switch", (source, branch),
                          'ch("../_imported")')
-        # Put every layer back onto the input HeightField's grid, so the outputs
-        # keep the input's voxel size and resolution instead of Gaea's.
-        on_input_grid = subnet.createNode("heightfield_layer",
-                                          name.lower() + "_to_input_grid")
-        on_input_grid.setInput(0, source)
-        on_input_grid.setInput(1, result)
-        _setp(on_input_grid, "mode", "replace")
-        _setp(on_input_grid, "layer", "*")
-        result = _switch(subnet, name.lower() + "_grid_switch",
-                         (result, on_input_grid), 'ch("../keep_input_res")')
-        if index == 0:
+        if index == 0 and tint:
             # Show / Hide Tint: the Terrain output becomes the same colored mesh
             # as the SuperColor bridge's output 1 (polygons + the Tint map as a
             # texture or as Cd); hidden, it stays the plain HeightField.
-            tint_layers = result
-            for channel, layer in COLOR_CHANNEL_LAYERS:
-                tint_layers = _file_node(subnet, "file_tint_" + layer[-1], tint_layers,
-                                         "mask", layer, file_parm="tint",
-                                         channel=channel)
+            tint_stack = _color_stack(subnet, "file_tint_", "tint")
+            tint_layers = _layers_onto(subnet, result, tint_stack, "tint_onto_terrain",
+                                       COLOR_LAYER_NAMES)
             tint_mesh = _colored_mesh(subnet, result, tint_layers, "tint", "tint_")
             result = _switch(
                 subnet, "tint_display_switch", (result, tint_mesh),
@@ -432,6 +506,7 @@ def _build_network(subnet, layers=MASK_LAYERS):
 
 # Color profile: the imported map's channels as HeightField layers (output 2).
 COLOR_CHANNEL_LAYERS = (("red", "color_r"), ("green", "color_g"), ("blue", "color_b"))
+COLOR_LAYER_NAMES = " ".join(layer for _, layer in COLOR_CHANNEL_LAYERS)
 COLOR_FILE_PARM = ghb.COLOR_LAYERS[0]  # "supercolor": hidden _supercolor_file
 COLOR_IMPORTED_EXPR = 'ch("../_imported") && strlen(chs("../_{}_file")) > 0'.format(
     COLOR_FILE_PARM)
@@ -483,8 +558,10 @@ def _colored_mesh(subnet, source, layered, file_parm, prefix=""):
     bake.setInput(1, layered)
     _setp(bake, "class", "point")
     _setp(bake, "snippet", "\n".join([
+        "// A HeightField layer is one voxel thick: sample at its own height,",
+        "// not the terrain's (the height layer's bounds include the relief).",
         "vector p = @P;",
-        "p.y = getbbox_center(1).y;",
+        'p.y = volumeindextopos(1, "color_r", {0, 0, 0}).y;',
         'v@Cd = set(volumesample(1, "color_r", p), volumesample(1, "color_g", p),',
         '           volumesample(1, "color_b", p));', ""]))
     return _switch(subnet, prefix + "color_mode_switch", (assign, bake),
@@ -494,11 +571,10 @@ def _colored_mesh(subnet, source, layered, file_parm, prefix=""):
 def _build_color_network(subnet):
     source = subnet.indirectInputs()[0]
 
-    # Output 2 - the input HeightField plus color_r / color_g / color_b layers.
-    prev = source
-    for channel, layer in COLOR_CHANNEL_LAYERS:
-        prev = _file_node(subnet, "file_" + layer, prev, "mask", layer,
-                          file_parm=COLOR_FILE_PARM, channel=channel)
+    # Output 2 - the input HeightField plus color_r / color_g / color_b layers,
+    # the map placed over the input's footprint and resampled onto its grid.
+    stack = _color_stack(subnet, "file_", COLOR_FILE_PARM)
+    prev = _layers_onto(subnet, source, stack, "color_onto_input", COLOR_LAYER_NAMES)
     layered = _switch(subnet, "layers_imported_switch", (source, prev),
                       COLOR_IMPORTED_EXPR)
     out_hf = subnet.createNode("output", "HEIGHTFIELD")
@@ -882,7 +958,8 @@ def _build_parm_template_group(node_kind="Erosion2"):
     if profile == "color":
         g.append(_color_tab())
     else:
-        g.append(_tint_tab())
+        if _has_tint(node_kind):
+            g.append(_tint_tab())
         g.append(_layers_tab(node_kind))
 
     g.append(_paths_tab(node_kind))
@@ -901,16 +978,20 @@ def _build_parm_template_group(node_kind="Erosion2"):
                                            default_value=(0.0,))))
     g.append(_hidden(hou.ToggleParmTemplate("_locked", "Locked during auto build",
                                             default_value=False)))
+    # The input's footprint (center x/z, size x/z), set on import.
+    for name in ghb.FOOTPRINT_PARMS:
+        g.append(_hidden(hou.FloatParmTemplate(name, name, 1, default_value=(0.0,))))
     if profile == "color":
         for layer in ghb.COLOR_LAYERS:
             g.append(_hidden(hou.StringParmTemplate(
                 "_{}_file".format(layer), layer + " file", 1, default_value=("",))))
     else:
-        g.append(_hidden(hou.StringParmTemplate("_tint_file", "Tint map", 1,
-                                                default_value=("",))))
-        # Tint display state, set only by Show / Hide Tint.
-        g.append(_hidden(hou.ToggleParmTemplate("show_tint", "Tint shown",
-                                                default_value=False)))
+        if _has_tint(node_kind):
+            g.append(_hidden(hou.StringParmTemplate("_tint_file", "Tint map", 1,
+                                                    default_value=("",))))
+            # Tint display state, set only by Show / Hide Tint.
+            g.append(_hidden(hou.ToggleParmTemplate("show_tint", "Tint shown",
+                                                    default_value=False)))
         for layer in ("height",) + _mask_layers(node_kind):
             g.append(_hidden(hou.StringParmTemplate(
                 "_{}_file".format(layer), layer + " file", 1, default_value=("",))))
@@ -925,7 +1006,7 @@ def _build_parm_template_group(node_kind="Erosion2"):
 
 def _layers_tab(node_kind="Erosion2"):
     masks = _mask_layers(node_kind)
-    labels = tuple(MASK_INFO[layer][0] for layer in masks)
+    labels = tuple(_mask_label(node_kind, layer) for layer in masks)
     layers = hou.FolderParmTemplate("layers_tab", "Gaea Layers",
                                     folder_type=hou.folderType.Tabs)
     layers.addParmTemplate(hou.MenuParmTemplate(
@@ -946,9 +1027,10 @@ def _layers_tab(node_kind="Erosion2"):
              "Terrain output downstream, or HeightField nodes will use that mask. "
              "Each mask always has its own output ({}).".format(", ".join(labels))))
     for layer in masks:
-        label, gaea_port, what = MASK_INFO[layer]
+        _, gaea_port, what = MASK_INFO[layer]
         layers.addParmTemplate(_mask_folder(
-            layer, label, "{} ({} {}).".format(what.rstrip("."), node_kind, gaea_port)))
+            layer, _mask_label(node_kind, layer),
+            "{} ({} {}).".format(what.rstrip("."), node_kind, gaea_port)))
     return layers
 
 
@@ -1035,7 +1117,7 @@ def build(install_dir=None, node_kind="Erosion2"):
         if color:
             _build_color_network(subnet)
         else:
-            _build_network(subnet, _mask_layers(node_kind))
+            _build_network(subnet, _mask_layers(node_kind), tint=_has_tint(node_kind))
 
         if install_dir is None:
             install_dir = os.path.join(
@@ -1048,18 +1130,20 @@ def build(install_dir=None, node_kind="Erosion2"):
             hda_file_name=hda_path,
             description=label,
             min_num_inputs=1,
-            max_num_inputs=2,  # 1: terrain, 2: optional mask sent to Gaea
+            # 1: terrain, 2: optional mask, 3+: the kind's extra masks (Thermal2:
+            # Sediment Removal)
+            max_num_inputs=2 + len(ghb.extra_mask_inputs(node_kind)),
             ignore_external_references=True,
         )
 
         definition = asset.type().definition()
         definition.setParmTemplateGroup(_build_parm_template_group(node_kind))
+        inputs = _input_labels(node_kind, color)
         if color:
-            inputs = ("HeightField", "Texture mask (optional)")
             outputs = ("Colored Mesh", "HeightField + color_r/g/b")
         else:
-            inputs = ("HeightField", "Mask (optional)")
-            outputs = ("Terrain",) + tuple(MASK_INFO[l][0] for l in _mask_layers(node_kind))
+            outputs = ("Terrain",) + tuple(_mask_label(node_kind, l)
+                                           for l in _mask_layers(node_kind))
         definition.setMaxNumOutputs(len(outputs))
         _set_io_labels(definition, inputs=inputs, outputs=outputs)
         scripts = [("OnLoaded", ON_LOADED_SCRIPT), ("OnDeleted", ON_DELETED_SCRIPT)]
