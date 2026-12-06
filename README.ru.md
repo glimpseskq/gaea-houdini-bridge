@@ -16,7 +16,9 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
 - **Одна кнопка**: Build (экспорт > Gaea > импорт), в фоне; **Build Chain** собирает
   по порядку все ноды-мосты выше, неизменённые берутся из кэша.
 - **Эрозионные ноды, четыре выхода**: Terrain, Flow, Wear, Sediment (маски готовы для
-  HeightField-нод); у Thermal2 три: Terrain, Wear, Sediment.
+  HeightField-нод); у Thermal2 три: Terrain, Wear, Deposits. Результат ложится
+  точно на входной HeightField (положение, размер, разрешение), в каком бы
+  разрешении ни собирала Gaea.
 - **Нода SuperColor**: цветовая карта как текстурированный меш (или цвет точек) и как
   слои `color_r/g/b` HeightField; выбранная палитра Gaea видна прямо в Houdini.
 - **Параметры ноды Gaea в Houdini**: меняете и пересобираете; сам проект Gaea
@@ -51,7 +53,8 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
 | Thermal2 Out / Wear / Deposits (без Flow) | `output_height` / `output_wear` / `output_sediment` |
 | цветовая карта (ноды Tint → Combine), необязательно | `output_tint_combine` |
 | SuperColor Out | `output_supercolor` |
-| порт Mask / AreaMask / Texture ← вторая `File`-нода | читает `<Bridge Dir>/input_mask.exr` |
+| порт Mask / AreaMask / Texture ← вторая `File`-нода | читает `<Bridge Dir>/input_mask.exr` (вход 2 ноды) |
+| порт SedimentRemoval у Thermal2 ← третья `File`-нода | читает `<Bridge Dir>/input_sediment_removal.exr` (вход 3 ноды) |
 
 Формат экспорта EXR. Мост собирает копию проекта и сам выставляет в ней все пути
 (входной File, File маски, Export-ноды), так что сохранённый проект не меняется и не

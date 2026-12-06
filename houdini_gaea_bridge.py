@@ -169,6 +169,13 @@ class BridgeConfig:
         return os.path.join(self.bridge_dir, self.mask_input_name)
 
     @property
+    def extra_mask_paths(self):
+        """{name: path} of the node kind's extra mask inputs (Thermal2:
+        sediment_removal -> <Bridge Dir>/input_sediment_removal.exr)."""
+        return {spec[0]: os.path.join(self.bridge_dir, spec[3])
+                for spec in extra_mask_inputs(self.erosion_kind)}
+
+    @property
     def output_dir(self):
         return os.path.join(self.bridge_dir, self.output_subdir)
 
@@ -558,7 +565,7 @@ def cache_files(config):
     Export names, any format) and the display copies of color maps. Files that
     aren't the bridge's (other names, other folders) are never listed."""
     paths = [config.input_path, config.mask_input_path, config.manifest_path,
-             template_build_path(config)]
+             template_build_path(config)] + sorted(config.extra_mask_paths.values())
     wanted = {_stem_key(name) for name in config.output_maps.values()}
     wanted.add(_stem_key(config.tint_output_name))
     for folder, keep in ((config.output_dir, lambda name: _stem_key(name) in wanted),
@@ -687,21 +694,39 @@ def _collect_nodes(data, kind, found):
     return found
 
 
-# Erosion2 / Erosion "Mask", SuperColor "Texture", Thermal2 "AreaMask".
+# Erosion2 / Erosion "Mask", SuperColor "Texture", Thermal2 "AreaMask": the main
+# mask, from the bridge node's second input.
 MASK_PORT_NAMES = ("mask", "texture", "areamask")
 
+# Further mask ports some nodes have, each with its own input on the bridge node:
+# (name, Gaea port (casefold), bridge input index, file, label). Gaea multiplies
+# the port's map with the matching parameter, so an unconnected input is written
+# all white: the same result as the port left empty (checked with Swarm).
+EXTRA_MASK_INPUTS = {
+    "Thermal2": (("sediment_removal", "sedimentremoval", 2,
+                  "input_sediment_removal.exr", "Sediment Removal"),),
+}
+ALL_MASK_PORTS = MASK_PORT_NAMES + tuple(
+    spec[1] for specs in EXTRA_MASK_INPUTS.values() for spec in specs)
 
-def mask_file_nodes(data):
-    """File nodes of a .terrain that feed a port named "Mask" (e.g. Erosion2's),
-    "Texture" (SuperColor's) or "AreaMask" (Thermal2's): they read the bridge's
-    mask input."""
+
+def extra_mask_inputs(kind):
+    """The extra mask inputs of a node kind (see EXTRA_MASK_INPUTS)."""
+    return EXTRA_MASK_INPUTS.get(kind, ())
+
+
+def mask_file_nodes(data, ports=MASK_PORT_NAMES):
+    """File nodes of a .terrain that feed one of ``ports``; by default the main
+    mask's: "Mask" (Erosion2's), "Texture" (SuperColor's) or "AreaMask"
+    (Thermal2's). They read the bridge's mask input."""
     sources = set()
+    ports = tuple(port.casefold() for port in ports)
 
     def walk(value):
         if isinstance(value, dict):
             record = value.get("Record")
             if isinstance(record, dict) and str(record.get("ToPort", "")).strip() \
-                    .casefold() in MASK_PORT_NAMES:
+                    .casefold() in ports:
                 sources.add(record.get("From"))
             for child in value.values():
                 walk(child)
@@ -716,9 +741,9 @@ def mask_file_nodes(data):
 
 def input_file_nodes(data, config):
     """File nodes of a .terrain that load the bridge's input terrain: every File
-    not feeding a Mask port when there is only one, else those whose file name
+    not feeding a mask port when there is only one, else those whose file name
     is the input's (input_height.exr), whatever folder they point to."""
-    masks = {id(node) for node in mask_file_nodes(data)}
+    masks = {id(node) for node in mask_file_nodes(data, ALL_MASK_PORTS)}
     files = [node for node in _collect_nodes(data, "File", []) if id(node) not in masks]
     if len(files) == 1:
         return files
@@ -776,6 +801,16 @@ def _bridge_export_name(config, export):
     return None
 
 
+def _mask_port_targets(config):
+    """[(ports, file the bridge writes, label)] for the main mask and the node
+    kind's extra mask inputs."""
+    targets = [(MASK_PORT_NAMES, config.mask_input_path, "Mask")]
+    paths = config.extra_mask_paths
+    for name, port, _, _, label in extra_mask_inputs(config.erosion_kind):
+        targets.append(((port,), paths[name], label))
+    return targets
+
+
 def check_project_paths(config, fix_mask_paths=False):
     """Check that the saved Gaea project reads and writes the bridge's files.
 
@@ -797,15 +832,15 @@ def check_project_paths(config, fix_mask_paths=False):
         return ["Could not read the Gaea project: {}.".format(error)]
 
     problems = []
-    masks = mask_file_nodes(data)
+    masks = mask_file_nodes(data, ALL_MASK_PORTS)
     if not fix_mask_paths:  # template builds point them to the mask automatically
-        for node in masks:
-            if not _same_path(node.get("FileName", ""), config.mask_input_path):
-                problems.append(
-                    "The File node {!r} feeding a Mask port should load {} (loads "
-                    "{!r}); or turn on Use Erosion Template, which sets it.".format(
-                        node.get("Name"), config.mask_input_path,
-                        node.get("FileName", "")))
+        for ports, path, what in _mask_port_targets(config):
+            for node in mask_file_nodes(data, ports):
+                if not _same_path(node.get("FileName", ""), path):
+                    problems.append(
+                        "The File node {!r} feeding the {} port should load {} (loads "
+                        "{!r}); or turn on Use Erosion Template, which sets it.".format(
+                            node.get("Name"), what, path, node.get("FileName", "")))
     file_nodes = [node for node in _collect_nodes(data, "File", [])
                   if node not in masks]
     if fix_mask_paths:  # build copies point the input File node to the input
@@ -1342,10 +1377,14 @@ def write_template_copy(config, destination):
             node["FileName"] = os.path.normpath(config.input_path)
             if "input file" not in changed:
                 changed.append("input file")
-    for mask in mask_file_nodes(data):
-        if not _same_path(mask.get("FileName", ""), config.mask_input_path):
-            mask["FileName"] = os.path.normpath(config.mask_input_path)
-            changed.append("mask file")
+    for ports, path, label in _mask_port_targets(config):
+        for mask in mask_file_nodes(data, ports):
+            if not _same_path(mask.get("FileName", ""), path):
+                mask["FileName"] = os.path.normpath(path)
+                note = "mask file" if ports == MASK_PORT_NAMES else \
+                    "{} file".format(label.lower())
+                if note not in changed:
+                    changed.append(note)
     # The bridge's Export nodes must write EXR into the output folder.
     fixed = False
     for export in _collect_nodes(data, "Export", []):
@@ -1558,6 +1597,37 @@ def _missing_parm_error(node, what, candidates):
             node.type().name(), what, ", ".join(candidates), houdini_version_string()))
 
 
+def heightfield_footprint(prim):
+    """Where a HeightField lies in the world: {"center": [x, z], "size": [x, z]},
+    the size edge to edge (the voxel centers span one voxel less). Gaea's result
+    is a square image stretched over exactly this area, so the import puts it
+    back here; a terrain off the origin or not square then lines up again."""
+    box = prim.boundingBox()
+    voxel = volume_voxel_size(prim)
+    center, size = box.center(), box.sizevec()
+    # The bounding box is flat in Y; X and Z each gain one voxel (along X the
+    # voxel size is voxel[0] or voxel[1], equal for HeightFields).
+    step = float(max(voxel[0], voxel[1]))
+    return {"center": [float(center[0]), float(center[2])],
+            "size": [float(size[0]) + step, float(size[2]) + step]}
+
+
+# Hidden parameters of the bridge HDAs holding the footprint (see import).
+FOOTPRINT_PARMS = ("_fp_cx", "_fp_cz", "_fp_sx", "_fp_sz")
+
+
+def footprint_from_manifest(manifest):
+    """(center x, center z, size x, size z) recorded by the export; older
+    manifests: centered square of the Houdini width (what imports assumed)."""
+    footprint = (manifest or {}).get("footprint") or {}
+    try:
+        (cx, cz), (sx, sz) = footprint["center"], footprint["size"]
+        return float(cx), float(cz), float(sx), float(sz)
+    except (KeyError, TypeError, ValueError):
+        width = float((manifest or {}).get("houdini_width") or 0.0)
+        return 0.0, 0.0, width, width
+
+
 def heightfield_info(source_node):
     """Measure the source's ``height`` layer.
 
@@ -1583,6 +1653,7 @@ def heightfield_info(source_node):
                 "width": float(width),
                 "resolution": (int(res_x), int(res_y)),
                 "content_hash": digest.hexdigest(),
+                "footprint": heightfield_footprint(prim),
             }
     raise RuntimeError(
         "{} has no 'height' layer. Connect a HeightField.".format(source_node.path())
@@ -1635,15 +1706,19 @@ def _rename_channel_to_r(tool, source, target):
         os.path.getsize(target) > 0
 
 
-def input_keys(height_hash, encoding, image_size, mask_hash):
+def input_keys(height_hash, encoding, image_size, mask_hash, extra_hashes=None):
     """What each input EXR is written from: same key = same file, so an export
-    whose height (or mask) didn't change skips writing it again."""
+    whose height (or a mask) didn't change skips writing it again.
+    ``extra_hashes``: {extra mask name: hash} (Thermal2's sediment_removal)."""
     def key(*parts):
         return hashlib.sha1(_normalise_dict({"parts": list(parts)}).encode(
             "utf-8")).hexdigest()
     size = [int(image_size[0]), int(image_size[1])]
-    return {"height": key(EXPORT_LAYOUT, HEIGHT_EXR_TYPE, height_hash, encoding, size),
+    keys = {"height": key(EXPORT_LAYOUT, HEIGHT_EXR_TYPE, height_hash, encoding, size),
             "mask": key(EXPORT_LAYOUT, MASK_EXR_TYPE, mask_hash, size)}
+    for name, value in (extra_hashes or {}).items():
+        keys[name] = key(EXPORT_LAYOUT, MASK_EXR_TYPE, value, size)
+    return keys
 
 
 def reusable_inputs(manifest, keys, paths):
@@ -2073,23 +2148,36 @@ def _require_node(source_node):
         raise TypeError("source_node must be a Houdini hou.Node")
 
 
-def export_for_gaea(source_node, config=None, use_cache=True, mask_node=None):
+def export_for_gaea(source_node, config=None, use_cache=True, mask_node=None,
+                    extra_mask_nodes=None):
     """Write the HeightField and the mask to the input EXRs and record a manifest.
 
-    ``mask_node`` is the node's mask input (None = all white). Returns a dict with
-    keys: ``input``, ``signature``, ``cache_hit``, ``message``. When ``use_cache``
-    is true and nothing relevant changed since the last build, the manifest
-    already matches and ``cache_hit`` is True (no Gaea rebuild needed).
+    ``mask_node`` is the node's mask input (None = all white);
+    ``extra_mask_nodes`` ({name: node or None}) the node kind's extra mask
+    inputs (see EXTRA_MASK_INPUTS; missing or None = all white). Returns a dict
+    with keys: ``input``, ``signature``, ``cache_hit``, ``message``. When
+    ``use_cache`` is true and nothing relevant changed since the last build, the
+    manifest already matches and ``cache_hit`` is True (no Gaea rebuild needed).
     """
+    import contextlib
+
     _require_node(source_node)
     config = config or BridgeConfig.load()
     os.makedirs(config.bridge_dir, exist_ok=True)
     os.makedirs(config.output_dir, exist_ok=True)
-    with MaskNetwork(source_node, mask_node, config.mask_input_layer) as mask:
-        return _export_with_mask(source_node, config, use_cache, mask)
+    extra_mask_nodes = extra_mask_nodes or {}
+    with contextlib.ExitStack() as stack:
+        mask = stack.enter_context(
+            MaskNetwork(source_node, mask_node, config.mask_input_layer))
+        extras = {name: stack.enter_context(
+                      MaskNetwork(source_node, extra_mask_nodes.get(name), "auto"))
+                  for name in config.extra_mask_paths}
+        return _export_with_mask(source_node, config, use_cache, mask, extras)
 
 
-def _export_with_mask(source_node, config, use_cache, mask):
+def _export_with_mask(source_node, config, use_cache, mask, extras=None):
+    extras = extras or {}
+    extra_paths = config.extra_mask_paths
     info = heightfield_info(source_node)
     gaea_width, gaea_height, gaea_source = gaea_world_size(config)
     encoding = height_encoding(
@@ -2100,15 +2188,18 @@ def _export_with_mask(source_node, config, use_cache, mask):
     )
     # Heights + how they're encoded for Gaea + how Gaea will build them.
     mask_hash = mask.content_hash()
+    extra_hashes = {name: extras[name].content_hash() for name in extra_paths}
     content_hash = hashlib.sha1((
         info["content_hash"] + _normalise_dict(encoding)
         + _normalise_dict(build_settings(config)) + mask_hash
+        + "".join(extra_hashes[name] for name in sorted(extra_hashes))
     ).encode("utf-8")).hexdigest()
     signature = compute_signature(
         config.input_path, config.downsample, config.output_maps, content_hash
     )
 
-    if use_cache and os.path.isfile(config.mask_input_path) and \
+    if use_cache and os.path.isfile(config.mask_input_path) and all(
+            os.path.isfile(path) for path in extra_paths.values()) and \
             is_cache_valid(config, content_hash):
         return {
             "input": config.input_path,
@@ -2122,9 +2213,10 @@ def _export_with_mask(source_node, config, use_cache, mask):
     # Only Gaea settings changed (the usual case while tuning a node): the input
     # EXRs on disk already hold these heights and this mask, so they are kept.
     previous = read_manifest(config) or {}
-    keys = input_keys(info["content_hash"], encoding, image_size, mask_hash)
-    reuse = reusable_inputs(previous, keys, {"height": config.input_path,
-                                             "mask": config.mask_input_path})
+    keys = input_keys(info["content_hash"], encoding, image_size, mask_hash,
+                      extra_hashes)
+    reuse = reusable_inputs(previous, keys, dict(
+        extra_paths, height=config.input_path, mask=config.mask_input_path))
     if "height" not in reuse:
         _export_heightfield(source_node, config.input_path, encoding, image_size,
                             data_type=HEIGHT_EXR_TYPE)
@@ -2137,10 +2229,20 @@ def _export_with_mask(source_node, config, use_cache, mask):
         _export_heightfield(mask.output, config.mask_input_path,
                             {"offset": 0.0, "span": 1.0, "max_value": 1.0}, image_size,
                             layer="mask", verify=False, data_type=MASK_EXR_TYPE)
+    extra_info = {}
+    for name, path in extra_paths.items():
+        if name not in reuse:
+            _export_heightfield(extras[name].output, path,
+                                {"offset": 0.0, "span": 1.0, "max_value": 1.0},
+                                image_size, layer="mask", verify=False,
+                                data_type=MASK_EXR_TYPE)
+        extra_info[name] = dict(extras[name].info, file=os.path.basename(path))
     mask_info = dict(mask.info, file=config.mask_input_name, coverage=coverage)
     write_manifest(config, signature, extra={
         "input_keys": keys,
         "mask": mask_info,
+        "extra_masks": extra_info,
+        "footprint": info["footprint"],
         "height_range": [info["min"], info["max"]],
         "houdini_width": info["width"],
         "houdini_resolution": list(info["resolution"]),
@@ -2153,7 +2255,8 @@ def _export_with_mask(source_node, config, use_cache, mask):
     notes = []
     if reuse:
         notes.append("Unchanged, not rewritten: {}.".format(" and ".join(
-            "input" if name == "height" else name for name in sorted(reuse))))
+            "input" if name == "height" else name.replace("_", " ")
+            for name in sorted(reuse))))
     notes.append("Mask: {} ({:.0%} of the terrain).".format(
         mask_info.get("layer") and "layer '{}'".format(mask_info["layer"])
         or mask_info["source"], coverage))
@@ -2947,12 +3050,16 @@ def node_input(node, index):
 
 
 def export_from_node(node, use_cache=True):
-    """Export the HDA node's first input (terrain) and second input (mask)."""
+    """Export the HDA node's first input (terrain), second input (mask) and the
+    node kind's extra mask inputs (Thermal2: third input, Sediment Removal)."""
     source = node_input(node, 0)
     if source is None:
         raise RuntimeError("Connect a HeightField into the Gaea bridge node's input.")
-    return export_for_gaea(source, config_from_node(node), use_cache=use_cache,
-                           mask_node=node_input(node, 1))
+    config = config_from_node(node)
+    extras = {spec[0]: node_input(node, spec[2])
+              for spec in extra_mask_inputs(config.erosion_kind)}
+    return export_for_gaea(source, config, use_cache=use_cache,
+                           mask_node=node_input(node, 1), extra_mask_nodes=extras)
 
 
 # Nodes the pre-HDA import created next to the bridge node; superseded by the
@@ -3021,6 +3128,9 @@ def import_into_node(node, config=None, set_display=True):
         _set_parm_if_present(node, "_enc_offset", float(encoding.get("offset", 0.0)))
         _set_parm_if_present(node, "_houdini_width",
                              float(manifest.get("houdini_width") or 0.0))
+        # Where the input lies: Gaea's square result is stretched back over it.
+        for name, value in zip(FOOTPRINT_PARMS, footprint_from_manifest(manifest)):
+            _set_parm_if_present(node, name, value)
         if node.parm("_tint_file") is not None:
             tint = find_tint_file(config)
             # A per-build file name, so the viewport loads the new map by itself.

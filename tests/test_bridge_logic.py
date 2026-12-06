@@ -566,6 +566,55 @@ class Thermal2Tests(unittest.TestCase):
         self.assertEqual(len(mask), 1)
         self.assertTrue(ghb._same_path(mask[0]["FileName"], self.cfg.mask_input_path))
 
+    def _project_with_sediment_removal(self):
+        self._project()
+        with open(self.cfg.gaea_project, encoding="utf-8") as handle:
+            data = json.load(handle)
+        nodes = data["Assets"]["$values"][0]["Terrain"]["Nodes"]
+        nodes["9"] = {"$type": "QuadSpinner.Gaea.Nodes.File, Gaea.Nodes", "Id": 9,
+                      "FileName": None}
+        nodes["3"]["Ports"]["$values"].append(
+            {"Name": "SedimentRemoval", "Record": {"From": 9, "ToPort": "SedimentRemoval"}})
+        with open(self.cfg.gaea_project, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+
+    def test_sediment_removal_input(self):
+        self.assertEqual([spec[0] for spec in ghb.extra_mask_inputs("Thermal2")],
+                         ["sediment_removal"])
+        self.assertEqual(ghb.extra_mask_inputs("Erosion2"), ())
+        path = self.cfg.extra_mask_paths["sediment_removal"]
+        self.assertEqual(os.path.basename(path), "input_sediment_removal.exr")
+        self._project_with_sediment_removal()
+        # The plain project doesn't load the bridge's files: both masks reported.
+        problems = ghb.check_project_paths(self.cfg)
+        self.assertTrue(any("Sediment Removal" in p for p in problems))
+        self.assertTrue(any("Mask port" in p for p in problems))
+        # The build copy points each File node at its own input.
+        copy = ghb.template_build_path(self.cfg)
+        changed = ghb.write_template_copy(self.cfg, copy)
+        self.assertIn("mask file", changed)
+        self.assertIn("sediment removal file", changed)
+        with open(copy, encoding="utf-8") as handle:
+            data = json.load(handle)
+        names = {n["Id"]: os.path.basename(str(n["FileName"]))
+                 for n in ghb._collect_nodes(data, "File", [])}
+        self.assertEqual(names, {1: "input_height.exr", 2: "input_mask.exr",
+                                 9: "input_sediment_removal.exr"})
+        self.cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(self.cfg), [])
+        # Its file is part of the cache.
+        _write(path)
+        self.assertIn(path, ghb.cache_files(self.cfg))
+
+    def test_input_keys_cover_extra_masks(self):
+        enc = {"offset": 0.0, "span": 100.0, "max_value": 0.5}
+        a = ghb.input_keys("h", enc, (64, 64), "m", {"sediment_removal": "s1"})
+        b = ghb.input_keys("h", enc, (64, 64), "m", {"sediment_removal": "s2"})
+        self.assertEqual(a["height"], b["height"])
+        self.assertEqual(a["mask"], b["mask"])
+        self.assertNotEqual(a["sediment_removal"], b["sediment_removal"])
+        self.assertNotIn("sediment_removal", ghb.input_keys("h", enc, (64, 64), "m"))
+
     @unittest.skipUnless(os.path.isfile(SAMPLE), "sample project not present")
     def test_sample_project(self):
         values = ghb.read_erosion_params(self.SAMPLE, kind="Thermal2")
@@ -1235,6 +1284,23 @@ class CleanupTests(unittest.TestCase):
     def test_is_within_helper(self):
         self.assertTrue(ghb._is_within(os.path.join(self.tmp, "a", "b"), self.tmp))
         self.assertFalse(ghb._is_within(os.path.dirname(self.tmp), self.tmp))
+
+
+class FootprintTests(unittest.TestCase):
+    """Where the import puts Gaea's square result back."""
+
+    def test_footprint_from_manifest(self):
+        manifest = {"footprint": {"center": [350.0, -150.0], "size": [2000.0, 1200.0]},
+                    "houdini_width": 2000.0}
+        self.assertEqual(ghb.footprint_from_manifest(manifest),
+                         (350.0, -150.0, 2000.0, 1200.0))
+
+    def test_older_manifest_falls_back_to_centered_square(self):
+        self.assertEqual(ghb.footprint_from_manifest({"houdini_width": 1500.0}),
+                         (0.0, 0.0, 1500.0, 1500.0))
+        self.assertEqual(ghb.footprint_from_manifest(None), (0.0, 0.0, 0.0, 0.0))
+        self.assertEqual(ghb.footprint_from_manifest({"footprint": {"center": [1]}}),
+                         (0.0, 0.0, 0.0, 0.0))
 
 
 class InputReuseTests(unittest.TestCase):
