@@ -38,19 +38,21 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
    ```python
    exec(open(r"C:/path/to/BridgeHGH/build_gaea_bridge_hda.py").read())
    ```
-   В меню Tab появятся четыре ноды: **Gaea Erosion2 Bridge**, **Gaea Erosion Bridge**
-   (старая нода Erosion), **Gaea Thermal2 Bridge** и **Gaea SuperColor Bridge**.
-   Работают одинаково, у каждой параметры своей ноды Gaea.
+   В меню Tab появятся шесть нод: **Gaea Erosion2 Bridge**, **Gaea Erosion Bridge**
+   (старая нода Erosion), **Gaea Wizard2 Bridge**, **Gaea Thermal2 Bridge**,
+   **Gaea Craggy Bridge** и **Gaea SuperColor Bridge**. Работают одинаково, у каждой
+   параметры своей ноды Gaea (у Craggy ещё и её Combine).
 
 ## Проект Gaea (один раз)
 
-`File` (любой путь, мост выставит сам) → **Erosion2** / **Erosion** / **Thermal2** /
-**SuperColor** → Export-ноды с именами:
+`File` (любой путь, мост выставит сам) → **Erosion2** / **Erosion** / **Wizard2** /
+**Thermal2** / **SuperColor** → Export-ноды с именами:
 
 | Выход Gaea | Export-нода |
 |------------|-------------|
-| Erosion2 Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
+| Erosion2 / Erosion / Wizard2 Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
 | Thermal2 Out / Wear / Deposits (без Flow) | `output_height` / `output_wear` / `output_sediment` |
+| Craggy → Combine (In ← File рельефа, Input 2 ← Craggy, Mask ← File маски) Out | `output_height` |
 | цветовая карта (ноды Tint → Combine), необязательно | `output_tint_combine` |
 | SuperColor Out | `output_supercolor` |
 | порт Mask / AreaMask / Texture ← вторая `File`-нода | читает `<Bridge Dir>/input_mask.exr` (вход 2 ноды) |
@@ -65,8 +67,8 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
 
 1. Подключите к ноде HeightField (и при желании маску).
 2. Вкладка **Paths**, один раз: **Gaea Exe** (общий для всех нод-мостов). Проект каждая
-   нода находит сама (`erosion2.terrain` / `erosion.terrain` / `thermal2.terrain` /
-   `supercolor.terrain`,
+   нода находит сама (`erosion2.terrain` / `erosion.terrain` / `wizard2.terrain` /
+   `thermal2.terrain` / `craggy.terrain` / `supercolor.terrain`,
    иначе любой проект с такой нодой) в папке сцены или рядом с
    `houdini_gaea_bridge.py`, включая подпапки;
    **Gaea Project** задавайте только ради конкретного файла. **Check Paths** показывает,
@@ -76,15 +78,18 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
 
 Вкладки (на каждой одна строка Build | Build Chain | Cancel и Status):
 
-- **Bridge** — разрешение экспорта и сборки, слой маски; *Gaea GUI Workflow*
+- **Bridge** — разрешение экспорта и сборки (**Apply to Chain** копирует оба во все
+  ноды-мосты выше), слой маски; *Gaea GUI Workflow*
   (Export / Open in Gaea / Import, Auto Import) для сборки в окне Gaea;
-  **Clear Import** и **Clear Cache**, который удаляет все файлы ноды из её Bridge Dir.
-- **Erosion** / **Thermal2** / **SuperColor** — *Use ... Template* открывает все параметры ноды Gaea
+  **Clear Unused** удаляет папки мостов, чьих нод больше нет в сцене; **Clear All**
+  удаляет все папки мостов (импорт сбрасывается). Обе показывают список и спрашивают;
+  удаляются только файлы, которые пишет мост.
+- **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **SuperColor** — *Use ... Template* открывает все параметры ноды Gaea
   из проекта; *Auto Build on Change* пересобирает после каждой правки (нода
   заблокирована до импорта). У SuperColor видна выбранная палитра (читается из
   `Resources/Color/*.clut` Gaea); **Choose Palette...** открывает окно со всеми
   палитрами библиотеки в виде миниатюр, клик выбирает.
-- **Tint** (Erosion2 / Erosion) — *Build Tint* (по умолчанию выключена) собирает
+- **Tint** (Erosion2 / Erosion / Wizard2) — *Build Tint* (по умолчанию выключена) собирает
   `output_tint_combine` с настройками Tint из самого проекта; без галки ноды тинта в
   сборку не попадают вообще. **Show / Hide Tint** превращает выход Terrain в такой же
   цветной меш, как у ноды SuperColor (*Color Mode*, *Mesh Resolution*); в скрытом

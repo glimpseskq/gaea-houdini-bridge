@@ -637,6 +637,221 @@ class Thermal2Tests(unittest.TestCase):
         self.assertEqual(ghb.check_project_paths(cfg), [])
 
 
+class Wizard2Tests(unittest.TestCase):
+    """Gaea Wizard2 Bridge: Low..Ultra controls, Erosion2's outputs and Tint."""
+
+    SAMPLE = os.path.join(HERE, "..", "GaeaTerrain", "wizard2.terrain")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_spec_matches_gaea(self):
+        names = [spec[0] for spec in ghb.WIZARD2_PARAMS]
+        self.assertEqual(names, ["Power", "Depth", "Scale", "Deposits", "Flow", "Shape",
+                                 "Detail", "Seed"])
+        for name, _, _, kind, default, low, _ in ghb.WIZARD2_PARAMS:
+            if kind == "enum":
+                self.assertEqual(low, ("Low", "Med", "High", "Ultra"), name)
+                self.assertIn(default, low, name)
+        self.assertIs(ghb.erosion_spec("Wizard2"), ghb.WIZARD2_PARAMS)
+        self.assertEqual(ghb.output_maps_for_kind("Wizard2"), ghb.DEFAULT_OUTPUT_MAPS)
+        self.assertEqual(ghb.mask_layers_for_kind("Wizard2"), ghb.MASK_LAYERS)
+        self.assertEqual(ghb.extra_mask_inputs("Wizard2"), ())
+
+    @unittest.skipUnless(os.path.isfile(SAMPLE), "sample project not present")
+    def test_sample_project(self):
+        values = ghb.read_erosion_params(self.SAMPLE, kind="Wizard2")
+        self.assertEqual(values["Seed"], 63963)
+        self.assertEqual(values["Power"], "Low")  # not saved: Gaea default
+        # Found by name; a Wizard2 project is never taken for another kind.
+        shutil_copy = __import__("shutil").copy
+        shutil_copy(self.SAMPLE, os.path.join(self.tmp, "wizard2.terrain"))
+        self.assertTrue(ghb.find_project_for_kind(self.tmp, "Wizard2").endswith(
+            "wizard2.terrain"))
+        self.assertIsNone(ghb.find_project_for_kind(self.tmp, "Erosion2"))
+        cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, "b"),
+                               gaea_project=self.SAMPLE, erosion_kind="Wizard2",
+                               use_template=True, build_tint=True,
+                               erosion_params={"Power": "Ultra", "Detail": "Low",
+                                               "Seed": 63963})
+        copy = ghb.template_build_path(cfg)
+        changed = ghb.write_template_copy(cfg, copy)
+        self.assertEqual(sorted(changed[:2]), ["Detail", "Power"])
+        self.assertIn("mask file", changed)
+        with open(copy, encoding="utf-8") as handle:
+            data = json.load(handle)
+        node = ghb.find_erosion_node(data, kind="Wizard2")
+        self.assertEqual((node["Power"], node["Detail"], node["Seed"]), ("Ultra", "Low", 63963))
+        cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(cfg), [])
+
+
+class CraggyTests(unittest.TestCase):
+    """Gaea Craggy Bridge: Craggy and its Combine in one tab, height only."""
+
+    SAMPLE = os.path.join(HERE, "..", "GaeaTerrain", "craggy.terrain")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_spec_and_outputs(self):
+        names = [spec[0] for spec in ghb.erosion_spec("Craggy")]
+        self.assertEqual(names, ["Size", "Depth", "Shape", "Seed", "Combine_Ratio",
+                                 "Combine_Mode", "Combine_Clamp", "Combine_Enhance"])
+        parts = ghb.spec_parts("Craggy")
+        self.assertEqual([(kind, prefix, len(specs)) for kind, prefix, specs in parts],
+                         [("Craggy", "", 4), ("Combine", "Combine_", 4)])
+        self.assertEqual(ghb.spec_parts("Erosion2"), [("Erosion2", "", ghb.EROSION2_PARAMS)])
+        self.assertEqual(ghb.output_maps_for_kind("Craggy"), {"height": "output_height.exr"})
+        self.assertEqual(ghb.mask_layers_for_kind("Craggy"), ())
+
+    @unittest.skipUnless(os.path.isfile(SAMPLE), "sample project not present")
+    def test_sample_project(self):
+        values = ghb.read_erosion_params(self.SAMPLE, kind="Craggy")
+        self.assertEqual(values["Seed"], 34696)
+        self.assertEqual(values["Size"], 1.5)                 # Gaea default
+        self.assertEqual(values["Combine_Ratio"], 0.5)       # Combine defaults
+        self.assertEqual(values["Combine_Mode"], "Blend")
+        cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, "b"),
+                               gaea_project=self.SAMPLE, erosion_kind="Craggy",
+                               use_template=True,
+                               output_maps=ghb.output_maps_for_kind("Craggy"),
+                               erosion_params=dict(values, Size=0.8,
+                                                   Combine_Ratio=0.9,
+                                                   Combine_Mode="Max"))
+        copy = ghb.template_build_path(cfg)
+        changed = ghb.write_template_copy(cfg, copy)
+        self.assertEqual(changed[:3], ["Size", "Combine_Mode", "Combine_Ratio"])
+        self.assertIn("mask file", changed)
+        self.assertIn("combine inputs ordered for the mask", changed)
+        with open(copy, encoding="utf-8") as handle:
+            data = json.load(handle)
+        (craggy, _, _), (combine, _, _) = ghb.bridge_nodes_of_project(data, "Craggy")
+        self.assertEqual(craggy["Size"], 0.8)
+        self.assertNotIn("Ratio", craggy)  # each value lands on its own node
+        self.assertEqual((combine["Ratio"], combine["Mode"]), (0.9, "Max"))
+        # The sample has Craggy on In: the copy puts the terrain there and
+        # Craggy on Input 2, so the effect follows the mask.
+        sources = dict(ghb._port_sources(combine))
+        terrain_file = [n for n in ghb._collect_nodes(data, "File", [])
+                        if n not in ghb.mask_file_nodes(data)][0]
+        self.assertEqual(sources["In"], terrain_file["Id"])
+        self.assertEqual(sources["Input2"], craggy["Id"])
+        # Already in that order: left alone.
+        self.assertFalse(ghb.order_masked_effect(craggy, combine))
+        # The mask File feeds the Combine's Mask port; the terrain File both nodes.
+        files = {n["Id"]: os.path.basename(str(n.get("FileName")))
+                 for n in ghb._collect_nodes(data, "File", [])}
+        self.assertEqual(sorted(files.values()), ["input_height.exr", "input_mask.exr"])
+        cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(cfg), [])
+        shutil_copy = __import__("shutil").copy
+        shutil_copy(self.SAMPLE, os.path.join(self.tmp, "craggy.terrain"))
+        self.assertTrue(ghb.find_project_for_kind(self.tmp, "Craggy").endswith(
+            "craggy.terrain"))
+
+    def test_companion_must_exist(self):
+        nodes = {"1": {"$type": "QuadSpinner.Gaea.Nodes.Craggy, Gaea.Nodes", "Id": 1,
+                       "Name": "Craggy"}}
+        data = {"Assets": {"$values": [{"Terrain": {"Nodes": nodes}}]}}
+        with self.assertRaises(ValueError) as raised:
+            ghb.bridge_nodes_of_project(data, "Craggy")
+        self.assertIn("no Combine node", str(raised.exception))
+
+
+class _ResNode:
+    """A bridge node with Export / Build Resolution menus, wired by inputs."""
+
+    _ids = iter(range(50000, 60000))
+
+    class _Menu:
+        def __init__(self, label, items, labels, index):
+            self.label, self.items, self.labels, self.index = label, items, labels, index
+
+        def eval(self):
+            return self.index
+
+        def evalAsString(self):  # noqa: N802
+            return self.items[self.index]
+
+        def set(self, value):
+            self.index = value
+
+        def description(self):
+            return self.label
+
+        def parmTemplate(self):  # noqa: N802
+            menu = self
+
+            class _T:
+                def menuItems(self):  # noqa: N802
+                    return menu.items
+
+                def menuLabels(self):  # noqa: N802
+                    return menu.labels
+            return _T()
+
+    def __init__(self, name, inputs=(), down=0, build=0):
+        self._name, self._id, self._inputs = name, next(self._ids), list(inputs)
+        self._parms = {
+            "downsample": self._Menu("Export Resolution", ("1", "2", "3", "4"),
+                                     ("Full", "1/2", "1/3", "1/4"), down),
+            "build_resolution": self._Menu(
+                "Build Resolution", ("0", "512", "1024", "2048", "4096"),
+                ("From Project", "512", "1K", "2K", "4K"), build),
+            "_imported": _FakeParm(0), "erosion_kind": _FakeParm("Erosion2")}
+
+    def name(self):
+        return self._name
+
+    def sessionId(self):  # noqa: N802
+        return self._id
+
+    def inputs(self):
+        return tuple(self._inputs)
+
+    def isBypassed(self):  # noqa: N802
+        return False
+
+    def parm(self, name):
+        return self._parms.get(name)
+
+
+class ApplyResolutionTests(unittest.TestCase):
+    def setUp(self):
+        self.statuses = []
+        self._set_status = ghb._set_status
+        ghb._set_status = lambda node, message: self.statuses.append(message)
+
+    def tearDown(self):
+        ghb._set_status = self._set_status
+
+    def test_copies_both_resolutions_to_every_bridge_above(self):
+        a = _ResNode("A")
+        b = _ResNode("B", [a], down=2, build=3)   # already 1/3 + 2K
+        c = _ResNode("C", [b], down=1, build=3)   # 1/2 + 2K
+        message = ghb.apply_resolution_to_chain(c)
+        for node in (a, b):
+            self.assertEqual(node.parm("downsample").eval(), 1)
+            self.assertEqual(node.parm("build_resolution").eval(), 3)
+        self.assertIn("Export Resolution 1/2, Build Resolution 2K", message)
+        self.assertIn("2 nodes above: A, B", message)
+        # A second press changes nothing.
+        self.assertIn("none needed a change", ghb.apply_resolution_to_chain(c))
+
+    def test_nothing_above(self):
+        self.assertIn("no bridge nodes above",
+                      ghb.apply_resolution_to_chain(_ResNode("alone")))
+
+
 class SuperColorTests(unittest.TestCase):
     """Gaea SuperColor Bridge: a color map instead of height + masks."""
 
@@ -1396,7 +1611,7 @@ class InputReuseTests(unittest.TestCase):
 
 
 class ClearCacheTests(unittest.TestCase):
-    """Clear Cache: exactly the files the bridge wrote, nothing else."""
+    """Clear Unused / Clear All: exactly the files bridges wrote, nothing else."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -1438,7 +1653,7 @@ class ClearCacheTests(unittest.TestCase):
         keep = os.path.join(self.cfg.output_dir, "my_render.exr")
         _write(keep)
         self.assertEqual(ghb.cache_size(files), 10 * (len(files) - 1))
-        result = ghb.clear_cache_files(self.cfg)
+        result = ghb.clear_cache_folders([self.cfg.bridge_dir], self.tmp)
         self.assertEqual(len(result["removed"]), len(files))
         self.assertEqual(result["failed"], [])
         self.assertEqual(result["bytes"], 10 * (len(files) - 1))
@@ -1461,9 +1676,77 @@ class ClearCacheTests(unittest.TestCase):
         self.assertIn(shown, listed)
         self.assertNotIn(height, listed)
 
+    def test_clear_removes_the_emptied_folders(self):
+        self._bridge_files()
+        result = ghb.clear_cache_folders([self.cfg.bridge_dir], self.tmp)
+        self.assertFalse(os.path.exists(self.cfg.bridge_dir))  # output/ and all
+        self.assertEqual(result["folders"], 1)
+
+    def _layout(self):
+        """gh_bridge with a scene node's folder, a deleted node's and an empty
+        leftover; returns (root, live config, deleted node's folder)."""
+        root = os.path.join(self.tmp, "gh_bridge")
+        live = ghb.BridgeConfig(bridge_dir=os.path.join(root, "gaea_erosion2_bridge1"))
+        _write(live.input_path, b"x" * 10)
+        _write(live.manifest_path)
+        _write(os.path.join(live.output_dir, "output_height.exr"), b"x" * 10)
+        old = os.path.join(root, "gaea_thermal2_bridge1")
+        for name in ("input_height.exr", "gh_bridge_manifest.json", "output/output_wear.exr"):
+            _write(os.path.join(old, name))
+        os.makedirs(os.path.join(root, "gaea_erosion1_bridge1", "output"))
+        return root, live, old
+
+    def test_clear_unused_keeps_the_scene_nodes_folders(self):
+        root, live, old = self._layout()
+        unused = ghb.unused_cache_folders(root, [live.bridge_dir + os.sep])
+        self.assertEqual(sorted(os.path.basename(f) for f in unused),
+                         ["gaea_erosion1_bridge1", "gaea_thermal2_bridge1"])
+        ghb.clear_cache_folders(unused, root)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(os.path.join(root, "gaea_erosion1_bridge1")))
+        self.assertTrue(os.path.isfile(live.input_path))  # the scene node's cache stays
+        self.assertEqual(ghb.unused_cache_folders(root, [live.bridge_dir]), [])
+
+    def test_clear_all_cleans_every_bridge_folder_and_nothing_else(self):
+        root = os.path.join(self.tmp, "gh_bridge")
+        live = ghb.BridgeConfig(bridge_dir=os.path.join(root, "gaea_erosion2_bridge1"))
+        _write(live.input_path, b"x" * 10)
+        _write(live.manifest_path)
+        _write(os.path.join(live.output_dir, "output_height.exr"), b"x" * 10)
+        # A deleted Thermal2 node's folder, with its extra mask input.
+        old = os.path.join(root, "gaea_thermal2_bridge1")
+        for name in ("input_height.exr", "gh_bridge_manifest.json",
+                     "input_sediment_removal.exr", "output/output_wear.exr"):
+            _write(os.path.join(old, name))
+        # Left by an earlier Clear Cache: only an empty output folder.
+        empty = os.path.join(root, "gaea_erosion1_bridge1", "output")
+        os.makedirs(empty)
+        # Not a bridge's: no marker file, so untouched even with a matching name.
+        other = os.path.join(root, "my_stuff")
+        _write(os.path.join(other, "output", "output_height.exr"))
+        # The user's own file in a bridge folder keeps that folder.
+        mine = os.path.join(live.output_dir, "my_render.exr")
+        _write(mine)
+
+        folders = ghb.bridge_cache_folders(root)
+        self.assertEqual(sorted(os.path.basename(f) for f in folders),
+                         ["gaea_erosion1_bridge1", "gaea_erosion2_bridge1",
+                          "gaea_thermal2_bridge1"])
+        result = ghb.clear_cache_folders(folders, root)
+        self.assertEqual(result["folders"], 3)
+        self.assertEqual(len(result["removed"]), 7)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(os.path.dirname(empty)))
+        self.assertTrue(os.path.isfile(mine))
+        self.assertFalse(os.path.exists(live.input_path))
+        self.assertTrue(os.path.isfile(os.path.join(other, "output", "output_height.exr")))
+        self.assertTrue(os.path.isdir(root))  # the root itself stays
+        self.assertEqual(ghb.clear_cache_folders(
+            ghb.bridge_cache_folders(root), root)["removed"], [])
+
     def test_empty_folder_and_sizes(self):
         self.assertEqual(ghb.cache_files(self.cfg), [])
-        self.assertEqual(ghb.clear_cache_files(self.cfg)["removed"], [])
+        self.assertEqual(ghb.clear_cache_folders([self.cfg.bridge_dir])["removed"], [])
         self.assertEqual(ghb.format_size(512), "512 bytes")
         self.assertEqual(ghb.format_size(3 * 1024 * 1024), "3.0 MB")
         self.assertEqual(ghb.format_size(5 * 1024 ** 3), "5.0 GB")

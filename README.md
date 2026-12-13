@@ -38,19 +38,21 @@ Terrain + masks / color ◀── output/output_*.exr ◀───────�
    ```python
    exec(open(r"C:/path/to/BridgeHGH/build_gaea_bridge_hda.py").read())
    ```
-   Four nodes appear in the SOP Tab menu: **Gaea Erosion2 Bridge**, **Gaea Erosion
-   Bridge** (the older Erosion node), **Gaea Thermal2 Bridge** and **Gaea SuperColor
-   Bridge**. They work the same; each exposes its own Gaea node's parameters.
+   Six nodes appear in the SOP Tab menu: **Gaea Erosion2 Bridge**, **Gaea Erosion
+   Bridge** (the older Erosion node), **Gaea Wizard2 Bridge**, **Gaea Thermal2 Bridge**,
+   **Gaea Craggy Bridge** and **Gaea SuperColor Bridge**. They work the same; each
+   exposes its own Gaea node's parameters (Craggy: also its Combine's).
 
 ## Gaea project (once)
 
-`File` (any path; the bridge sets it) → **Erosion2** / **Erosion** / **Thermal2** /
-**SuperColor** → Export nodes named:
+`File` (any path; the bridge sets it) → **Erosion2** / **Erosion** / **Wizard2** /
+**Thermal2** / **SuperColor** → Export nodes named:
 
 | Gaea output | Export node |
 |-------------|-------------|
-| Erosion2 Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
+| Erosion2 / Erosion / Wizard2 Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
 | Thermal2 Out / Wear / Deposits (no Flow) | `output_height` / `output_wear` / `output_sediment` |
+| Craggy → Combine (In ← terrain File, Input 2 ← Craggy, Mask ← mask File) Out | `output_height` |
 | color map (Tint nodes → Combine), optional | `output_tint_combine` |
 | SuperColor Out | `output_supercolor` |
 | Mask / AreaMask / Texture port ← second `File` node | loads `<Bridge Dir>/input_mask.exr` (node input 2) |
@@ -65,8 +67,8 @@ never has to point at the bridge folder. Each bridge node works in its own folde
 
 1. Connect a HeightField (and optionally a mask) to the node.
 2. **Paths** tab, once: **Gaea Exe** (shared by every bridge node). Each node finds its
-   project by itself (`erosion2.terrain` / `erosion.terrain` / `thermal2.terrain` /
-   `supercolor.terrain`, else
+   project by itself (`erosion2.terrain` / `erosion.terrain` / `wizard2.terrain` /
+   `thermal2.terrain` / `craggy.terrain` / `supercolor.terrain`, else
    any project with that node) in the scene folder or next to `houdini_gaea_bridge.py`,
    subfolders included;
    set **Gaea Project** only to pick a specific file. **Check Paths** shows what is in
@@ -76,16 +78,18 @@ never has to point at the bridge folder. Each bridge node works in its own folde
 
 Tabs (each has the same Build | Build Chain | Cancel row and Status):
 
-- **Bridge** — export and build resolution, mask input layer; *Gaea GUI Workflow*
+- **Bridge** — export and build resolution (**Apply to Chain** copies both to every
+  bridge node above), mask input layer; *Gaea GUI Workflow*
   (Export / Open in Gaea / Import, Auto Import) for building in the Gaea window;
-  **Clear Import**, and **Clear Cache** which deletes every file the node wrote to its
-  Bridge Dir.
-- **Erosion** / **Thermal2** / **SuperColor** — *Use ... Template* exposes all parameters of the
+  **Clear Unused** deletes the bridge folders of nodes no longer in the scene;
+  **Clear All** deletes every bridge folder (imports are cleared). Both list the
+  folders and ask first; only files the bridge writes are deleted.
+- **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **SuperColor** — *Use ... Template* exposes all parameters of the
   project's Gaea node; *Auto Build on Change* rebuilds after every edit (the node is
   locked until the import). SuperColor shows the chosen palette (read from Gaea's
   `Resources/Color/*.clut`); **Choose Palette...** opens a window with every palette
   of the Library as a thumbnail, a click picks it.
-- **Tint** (Erosion2 / Erosion) — *Build Tint* (off by default) builds `output_tint_combine`
+- **Tint** (Erosion2 / Erosion / Wizard2) — *Build Tint* (off by default) builds `output_tint_combine`
   with the project's own Tint settings; off, the tint nodes are left out of the build
   entirely. **Show / Hide Tint** turns the Terrain output into the same colored mesh as
   the SuperColor node (*Color Mode*, *Mesh Resolution*); hidden, it is the plain

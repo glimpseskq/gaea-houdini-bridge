@@ -73,8 +73,11 @@ COLOR_LAYERS = tuple(COLOR_OUTPUT_MAPS)
 # Thermal2 (talus erosion) has no Flow: Out, Wear and Deposits only.
 THERMAL_OUTPUT_MAPS = {layer: DEFAULT_OUTPUT_MAPS[layer]
                        for layer in ("height", "wear", "sediment")}
+# Surface nodes (Craggy ...) change the height only: one output, no masks.
+HEIGHT_ONLY_OUTPUT_MAPS = {"height": DEFAULT_OUTPUT_MAPS["height"]}
 # Node kind -> the Export nodes its bridge expects (other kinds: DEFAULT_OUTPUT_MAPS).
-KIND_OUTPUT_MAPS = {"SuperColor": COLOR_OUTPUT_MAPS, "Thermal2": THERMAL_OUTPUT_MAPS}
+KIND_OUTPUT_MAPS = {"SuperColor": COLOR_OUTPUT_MAPS, "Thermal2": THERMAL_OUTPUT_MAPS,
+                    "Craggy": HEIGHT_ONLY_OUTPUT_MAPS}
 
 # Mask layers (everything but height) are normalized to 0..1 on import, and one of
 # them can be copied into the "mask" layer, which Houdini draws in the viewport and
@@ -595,11 +598,103 @@ def cache_size(paths):
     return total
 
 
-def clear_cache_files(config):
-    """Delete ``cache_files(config)``. Returns ``{"removed": [...], "failed":
-    [...], "bytes": freed}``; a file Windows still holds open is reported in
-    "failed" and left for next time."""
+def remove_empty_bridge_dirs(bridge_dir, output_subdir=DEFAULT_OUTPUT_SUBDIR,
+                             keep_root=False):
+    """Remove the bridge's own folders once empty: the display copies, the
+    output folder, then the Bridge Dir itself (unless ``keep_root``). A folder
+    that still holds anything (files of the user's, a file in use) stays.
+    Returns the folders removed."""
+    removed = []
+    folders = [os.path.join(bridge_dir, TINT_DISPLAY_SUBDIR),
+               os.path.join(bridge_dir, output_subdir)]
+    if not keep_root:
+        folders.append(bridge_dir)
+    for folder in folders:
+        try:
+            os.rmdir(folder)  # only when empty
+            removed.append(folder)
+        except OSError:
+            pass
+    return removed
+
+
+# Every output any bridge kind writes, and its extra mask inputs: what a folder
+# left behind by any bridge node (also a deleted or renamed one) can hold.
+ALL_OUTPUT_MAPS = dict(DEFAULT_OUTPUT_MAPS, **COLOR_OUTPUT_MAPS)
+# Files only a bridge writes: a folder holding none of them is not a bridge's.
+BRIDGE_MARKER_FILES = (DEFAULT_INPUT_NAME, MANIFEST_NAME, "gaea_template_build.terrain")
+
+
+def folder_cache_files(folder):
+    """The bridge files in ``folder``, whichever bridge kind wrote them; [] for
+    a folder without a bridge's marker files (see BRIDGE_MARKER_FILES), so
+    nothing of anyone else's is ever listed."""
+    if not any(os.path.isfile(os.path.join(folder, name)) for name in BRIDGE_MARKER_FILES):
+        return []
+    config = BridgeConfig(bridge_dir=folder, output_maps=dict(ALL_OUTPUT_MAPS))
     paths = cache_files(config)
+    for specs in EXTRA_MASK_INPUTS.values():
+        for spec in specs:
+            path = os.path.join(folder, spec[3])
+            if os.path.isfile(path) and path not in paths:
+                paths.append(path)
+    return paths
+
+
+def _is_empty_bridge_leftover(folder):
+    """A folder a cleared bridge left: nothing in it but empty output / display
+    folders."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    if not names:
+        return True
+    for name in names:
+        path = os.path.join(folder, name)
+        if name not in (DEFAULT_OUTPUT_SUBDIR, TINT_DISPLAY_SUBDIR) or \
+                not os.path.isdir(path) or os.listdir(path):
+            return False
+    return True
+
+
+def bridge_cache_folders(root):
+    """``root`` (when it holds bridge files) and its subfolders that are bridge
+    folders: with bridge files, or empty leftovers of a cleared one. Only one
+    level deep; the default Bridge Dir is <root>/<node name>."""
+    found = []
+    if folder_cache_files(root):
+        found.append(root)
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for name in names:
+        folder = os.path.join(root, name)
+        if os.path.isdir(folder) and (folder_cache_files(folder)
+                                      or _is_empty_bridge_leftover(folder)):
+            found.append(folder)
+    return found
+
+
+def unused_cache_folders(root, used_dirs):
+    """The bridge folders of ``root`` no bridge node uses: ``used_dirs`` are
+    the Bridge Dirs of the scene's nodes."""
+    used = {_norm_dir(path) for path in used_dirs}
+    return [folder for folder in bridge_cache_folders(root)
+            if _norm_dir(folder) not in used]
+
+
+def _norm_dir(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+def clear_cache_folders(folders, root=None):
+    """Delete the bridge files of ``folders`` (see folder_cache_files) and
+    remove each folder once empty; ``root`` itself stays. A file Windows still
+    holds open is reported in "failed" and left. Returns ``{"folders": n,
+    "removed": [...], "failed": [...], "bytes": freed}``."""
+    paths = [path for folder in folders for path in folder_cache_files(folder)]
     size = cache_size(paths)
     removed, failed = [], []
     for path in paths:
@@ -608,13 +703,10 @@ def clear_cache_files(config):
             removed.append(path)
         except OSError:
             failed.append(path)
-    folder = os.path.join(config.bridge_dir, TINT_DISPLAY_SUBDIR)
-    try:
-        os.rmdir(folder)  # only when empty
-    except OSError:
-        pass
-    freed = size - cache_size(failed)
-    return {"removed": removed, "failed": failed, "bytes": max(0, freed)}
+    for folder in folders:
+        remove_empty_bridge_dirs(folder, keep_root=_same_path(folder, root))
+    return {"folders": len(folders), "removed": removed, "failed": failed,
+            "bytes": max(0, size - cache_size(failed))}
 
 
 def format_size(size):
@@ -1036,6 +1128,22 @@ THERMAL2_PARAMS = (
     ("FeatureScale", "Feature Scale", "Scale", "float", 25.0, 1.0, 300.0),
 )
 
+# Wizard2 (QuadSpinner.Gaea.Nodes.Wizard2, Gaea 2.3): Gaea's one-node erosion
+# preset, every control a Low / Med / High / Ultra step (enum Generic4). Same
+# outputs as Erosion2 (Out, Flow, Wear, Deposits); the Mask port is the one
+# every maskable Gaea node has.
+WIZARD2_LEVELS = ("Low", "Med", "High", "Ultra")
+WIZARD2_PARAMS = (
+    ("Power", "Power", "Erosion", "enum", "Low", WIZARD2_LEVELS, None),
+    ("Depth", "Depth", "Erosion", "enum", "Med", WIZARD2_LEVELS, None),
+    ("Scale", "Scale", "Erosion", "enum", "High", WIZARD2_LEVELS, None),
+    ("Deposits", "Deposits", "Erosion", "enum", "Med", WIZARD2_LEVELS, None),
+    ("Flow", "Flow", "Erosion", "enum", "Low", WIZARD2_LEVELS, None),
+    ("Shape", "Shape", "Erosion", "enum", "Med", WIZARD2_LEVELS, None),
+    ("Detail", "Detail", "Erosion", "enum", "High", WIZARD2_LEVELS, None),
+    ("Seed", "Seed", "Erosion", "int", 0, 0, 65535),
+)
+
 # SuperColor (QuadSpinner.Gaea.Nodes.SuperColor, Gaea 2.3): a color map from a
 # palette of Gaea's CLUT library. Range is a Float2 ("float2": default (x, y),
 # min, max per component; stored as {"X": .., "Y": ..}). The palette itself is
@@ -1059,9 +1167,121 @@ SUPERCOLOR_PARAMS = (
     ("Amount", "Amount", "Process", "enum", "Low", SUPERCOLOR_AMOUNT, None),
 )
 
-# Gaea node kind (type name) -> its parameter spec: one bridge HDA per kind.
+# Craggy (QuadSpinner.Gaea.Nodes.Craggy, Gaea 2.3, Surface category): rocky
+# surface detail, ports In / Out only. Its bridge project blends it back with
+# a Combine whose Mask port takes the bridge's mask (see COMPANION_NODES).
+CRAGGY_PARAMS = (
+    ("Size", "Size", "Craggy", "float", 1.5, 0.2, 2.0),
+    ("Depth", "Depth", "Craggy", "float", 0.5, 0.0, 1.0),
+    ("Shape", "Shape", "Craggy", "float", 0.5, 0.0, 1.0),
+    ("Seed", "Seed", "Craggy", "int", 0, 0, 65535),
+)
+
+# Combine (QuadSpinner.Gaea.Nodes.Combine, Gaea 2.3). Left to the project: Add
+# Input and Swap Inputs (editor buttons that rewire ports: a stored Swap
+# Inputs changes nothing in a build, checked with Swarm) and PortCount.
+# Where the Mask port is 0 the result is the In port; where it is 1, In and
+# Input 2 combined by Mode and Ratio.
+COMBINE_MODES = (
+    "Blend", "Add", "Screen", "Subtract", "Difference", "Multiply", "Divide",
+    "Divide2", "Max", "Min", "Hypotenuse", "Overlay", "Power", "Exclusion", "Dodge",
+    "Burn", "SoftLight", "HardLight", "PinLight", "GrainMerge", "GrainExtract",
+    "Reflect", "Glow", "Phoenix")
+COMBINE_PARAMS = (
+    ("Ratio", "Ratio", "Combine", "float", 0.5, 0.0, 1.0),
+    ("Mode", "Mode", "Combine", "enum", "Blend", COMBINE_MODES, None),
+    ("Clamp", "Output", "Combine", "enum", "Clamp", ("None", "Clamp", "Extend"), None),
+    ("Enhance", "Enhance", "Combine", "enum", "None",
+     ("None", "Autolevel", "Equalize"), None),
+)
+
+# Further Gaea nodes of a bridge's project whose values sit in the same tab:
+# kind -> ((node kind, parameter name prefix, spec), ...). The prefix keeps the
+# names of the two nodes apart (Combine_Ratio); the companion is the node of
+# that kind the main node feeds (else the only one in the project).
+COMPANION_NODES = {
+    "Craggy": (("Combine", "Combine_", COMBINE_PARAMS),),
+}
+
+
+# Kinds whose effect the Combine applies through the bridge's mask: the main
+# node must feed the Combine's Input 2 and the terrain under it its In, so the
+# effect lands only where the mask is (see COMBINE_PARAMS). Build copies are
+# rewired when the project has the two the other way round.
+MASKED_EFFECT_KINDS = ("Craggy",)
+
+
+def order_masked_effect(main_node, combine):
+    """In the Combine ``combine``: move ``main_node``'s output from In to
+    Input 2 and what was on Input 2 (the terrain) to In, when the project has
+    them the other way round. Returns True when the copy was rewired."""
+    ports = combine.get("Ports")
+    if isinstance(ports, dict):
+        ports = ports.get("$values")
+    records = {}
+    for port in ports if isinstance(ports, list) else ():
+        if isinstance(port, dict) and isinstance(port.get("Record"), dict):
+            records[str(port.get("Name", "")).strip().casefold()] = port["Record"]
+    first, second = records.get("in"), records.get("input2")
+    if not first or not second:
+        return False
+    main_id = main_node.get("Id")
+    if first.get("From") != main_id or second.get("From") == main_id:
+        return False
+    for key in ("From", "FromPort"):
+        first[key], second[key] = second.get(key), first.get(key)
+    return True
+
+
+def _prefixed(prefix, specs):
+    return tuple((prefix + spec[0],) + tuple(spec[1:]) for spec in specs)
+
+
+# Gaea node kind (type name) -> its parameter spec: one bridge HDA per kind
+# (companion nodes' parameters appended, prefixed).
 EROSION_SPECS = {"Erosion2": EROSION2_PARAMS, "Erosion": EROSION1_PARAMS,
-                 "SuperColor": SUPERCOLOR_PARAMS, "Thermal2": THERMAL2_PARAMS}
+                 "SuperColor": SUPERCOLOR_PARAMS, "Thermal2": THERMAL2_PARAMS,
+                 "Wizard2": WIZARD2_PARAMS}
+EROSION_SPECS["Craggy"] = CRAGGY_PARAMS + _prefixed(
+    "Combine_", COMPANION_NODES["Craggy"][0][2])
+
+
+def spec_parts(kind):
+    """[(Gaea node kind, prefix, spec)]: the main node's own parameters (prefix
+    "") and each companion node's, unprefixed."""
+    companions = COMPANION_NODES.get(kind, ())
+    prefixes = tuple(prefix for _, prefix, _ in companions)
+    main = tuple(spec for spec in erosion_spec(kind)
+                 if not (prefixes and spec[0].startswith(prefixes)))
+    return [(kind, "", main)] + [(ckind, prefix, specs)
+                                 for ckind, prefix, specs in companions]
+
+
+def find_companion_node(data, main_node, kind):
+    """The ``kind`` node (e.g. Combine) that ``main_node`` feeds, else the only
+    one of that kind in the project."""
+    nodes = _collect_nodes(data, kind, [])
+    linked = [node for node in nodes
+              if any(source == main_node.get("Id") for _, source in _port_sources(node))]
+    candidates = linked or nodes
+    if not candidates:
+        raise ValueError("The Gaea project has no {} node.".format(kind))
+    if len(candidates) > 1:
+        raise ValueError("The project has several {} nodes fed by {} ({}); keep "
+                         "one.".format(kind, main_node.get("Name"), ", ".join(
+                             repr(n.get("Name")) for n in candidates)))
+    return candidates[0]
+
+
+def bridge_nodes_of_project(data, kind, node_name=""):
+    """[(Gaea node dict, prefix, spec)] a bridge of ``kind`` drives in a parsed
+    project: its main node and its companions (see COMPANION_NODES)."""
+    main = find_erosion_node(data, node_name, kind)
+    found = []
+    for part_kind, prefix, specs in spec_parts(kind):
+        node = main if not prefix else find_companion_node(data, main, part_kind)
+        found.append((node, prefix, specs))
+    return found
 
 
 def erosion_spec(kind):
@@ -1352,8 +1572,12 @@ def _srgb_to_linear(value):
 def read_erosion_params(path, node_name="", kind="Erosion2"):
     """Erosion values of a project: stored values, Gaea defaults for the rest
     (Gaea only saves values that differ from the default)."""
-    return read_node_params(find_erosion_node(_load_project(path), node_name, kind),
-                            erosion_spec(kind))
+    values = {}
+    for node, prefix, specs in bridge_nodes_of_project(_load_project(path), kind,
+                                                        node_name):
+        values.update({prefix + name: value
+                       for name, value in read_node_params(node, specs).items()})
+    return values
 
 
 def write_template_copy(config, destination):
@@ -1365,9 +1589,21 @@ def write_template_copy(config, destination):
     data = _load_project(config.gaea_project)
     changed = []
     if config.use_template:
-        changed += apply_node_params(
-            find_erosion_node(data, config.erosion_node, config.erosion_kind),
-            erosion_spec(config.erosion_kind), config.erosion_params)
+        parts = bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
+        prefixes = tuple(prefix for _, prefix, _ in parts if prefix)
+        for node, prefix, specs in parts:
+            if prefix:
+                values = {name[len(prefix):]: value
+                          for name, value in config.erosion_params.items()
+                          if name.startswith(prefix)}
+            else:
+                values = {name: value for name, value in config.erosion_params.items()
+                          if not (prefixes and name.startswith(prefixes))}
+            changed += [prefix + name for name in apply_node_params(node, specs, values)]
+    if config.erosion_kind in MASKED_EFFECT_KINDS:
+        parts = bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
+        if order_masked_effect(parts[0][0], parts[1][0]):
+            changed.append("combine inputs ordered for the mask")
     if not config.build_tint:
         removed = strip_tint_exports(data, config)
         if removed:
@@ -1446,7 +1682,7 @@ def validate_build(config):
         try:
             data = _load_project(config.gaea_project)
             if config.use_template:
-                find_erosion_node(data, config.erosion_node, config.erosion_kind)
+                bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
         except (ValueError, OSError) as error:
             problems.append(str(error))
     return problems
@@ -1944,8 +2180,8 @@ def check_disk_space(path, image_size, data_type="fp32", free=None):
     if free < need:
         raise RuntimeError(
             "Not enough disk space to export to {}: about {} needed, {} free. Free some "
-            "space on that drive (Clear Cache on bridge nodes you don't use frees "
-            "their files), or lower Export Resolution.".format(
+            "space on that drive (Clear Unused frees the folders of bridge nodes no "
+            "longer in the scene), or lower Export Resolution.".format(
                 folder, format_size(need), format_size(free)))
 
 
@@ -3294,10 +3530,10 @@ def import_into_node(node, config=None, set_display=True):
             "mask_peaks": peaks, "tint": tint, "message": message}
 
 
-def clear_node_import(node):
-    """Forget the imported files: the node passes its input through again.
-
-    Also switches Auto Import off, otherwise it would bring the files right back.
+def _forget_import(node):
+    """Forget the imported files before Clear All deletes them: the node passes
+    its input through again. Also switches Auto Import off, otherwise it would
+    bring the files right back.
     """
     if node.parm("auto_import") is not None and node.parm("auto_import").eval():
         node.parm("auto_import").set(0)
@@ -3856,53 +4092,176 @@ def _chain_step(chain, ok, wait):
         _finish_chain(chain, False)
 
 
-# --------------------------------------------------------------------------- #
-# Clear Cache: delete the files the bridge wrote
-# --------------------------------------------------------------------------- #
+# Export Resolution and Build Resolution: what Apply Resolution to Chain copies.
+RESOLUTION_PARMS = ("downsample", "build_resolution")
 
-def clear_cache(node, confirm=True):
-    """Clear Cache button: clear the import, then delete every file this node's
-    bridge wrote (exported input and mask, manifest, build copy, Gaea outputs,
-    display copies). The next Build exports and builds from scratch. Returns
+
+def apply_resolution_to_chain(node):
+    """Apply to Chain button: give every bridge node above ``node`` (the nodes
+    Build Chain would build, see upstream_bridges) this node's Export
+    Resolution and Build Resolution, in one undo step. Export Resolution stays
+    relative to each node's own input (1/2 = half its voxels per axis). Returns
     the status message."""
     import hou
 
-    if is_building(node) or is_chain_running(node):
-        message = "Clear Cache: a build is running for this node; cancel it first."
+    others = [n for n in upstream_bridges(node) if n.sessionId() != node.sessionId()]
+    labels = []
+    for name in RESOLUTION_PARMS:
+        parm = node.parm(name)
+        if parm is not None:
+            labels.append("{} {}".format(parm.description(), _menu_label(parm)))
+    if not others:
+        message = "Apply to Chain: no bridge nodes above this one."
         _set_status(node, message)
         return message
-    config = config_from_node(node)
-    paths = cache_files(config)
-    if not paths:
-        message = "Clear Cache: nothing to delete in {}.".format(config.bridge_dir)
+    busy = [n.name() for n in others if is_building(n) or is_chain_running(n)]
+    if busy:
+        message = "Apply to Chain not done: {} building. Cancel or wait first.".format(
+            ", ".join(busy))
         _set_status(node, message)
         return message
+    changed, same = [], []
+    with hou.undos.group("Gaea Bridge: apply resolution to chain"):
+        for other in others:
+            differs = False
+            for name in RESOLUTION_PARMS:
+                source, target = node.parm(name), other.parm(name)
+                if source is None or target is None:
+                    continue
+                if target.eval() != source.eval():
+                    target.set(source.eval())
+                    differs = True
+            (changed if differs else same).append(other.name())
+    message = "Applied {} to {} node{} above: {}.".format(
+        ", ".join(labels), len(others), "" if len(others) == 1 else "s",
+        ", ".join(changed) if changed else "none needed a change")
+    if changed and same:
+        message += "  Already set: {}.".format(", ".join(same))
+    if changed:
+        message += "  Build Chain rebuilds them at the new resolution."
+    _set_status(node, message)
+    return message
+
+
+def _menu_label(parm):
+    """The label shown for a menu parameter's current value ("1/2", "2K")."""
+    try:
+        template = parm.parmTemplate()
+        return template.menuLabels()[template.menuItems().index(parm.evalAsString())]
+    except (AttributeError, ValueError, IndexError):
+        return parm.evalAsString()
+
+
+# --------------------------------------------------------------------------- #
+# Clear Unused / Clear All: delete the files bridges wrote
+# --------------------------------------------------------------------------- #
+
+def bridge_nodes_in_scene():
+    """Every Gaea bridge node of the scene, whichever kind."""
+    import hou
+
+    nodes = []
+    for node_type in hou.sopNodeTypeCategory().nodeTypes().values():
+        name = node_type.name()
+        if name.startswith("gaea_") and name.endswith("_bridge"):
+            nodes.extend(n for n in node_type.instances() if is_bridge_node(n))
+    return nodes
+
+
+def _cache_root(node):
+    """The folder holding the bridge folders: the parent of this node's Bridge
+    Dir (C:/Temp/gh_bridge for the default C:/Temp/gh_bridge/<node name>)."""
+    return os.path.dirname(os.path.normpath(config_from_node(node).bridge_dir))
+
+
+def _clear_caches(node, title, unused_only, confirm):
+    """Clear All / Clear Unused. ``unused_only``: only the folders no bridge
+    node of the scene uses (deleted or renamed nodes'), whose files nobody
+    holds; else every bridge folder, after the scene's nodes forgot their
+    imports. Lists the folders and asks first. Returns the status message."""
+    import hou
+
+    root = _cache_root(node)
+    scene = [(n, _norm_dir(config_from_node(n).bridge_dir))
+             for n in bridge_nodes_in_scene()]
+    used = {folder for _, folder in scene}
+    if unused_only:
+        folders = unused_cache_folders(root, used)
+        affected = []
+    else:
+        folders = bridge_cache_folders(root)
+        affected = [n for n, folder in scene if _is_within(folder, root)]
+    busy = [n.name() for n in affected if is_building(n) or is_chain_running(n)]
+    if busy:
+        message = "{}: {} building; cancel first.".format(title, ", ".join(busy))
+        _set_status(node, message)
+        return message
+    if not folders:
+        message = "{}: nothing to delete in {}.".format(
+            title, root) if not unused_only else \
+            "{}: every bridge folder in {} belongs to a node of this scene.".format(
+                title, root)
+        _set_status(node, message)
+        return message
+    paths = [path for folder in folders for path in folder_cache_files(folder)]
     if confirm and hou.isUIAvailable():
+        listed = ["  {}{}".format(os.path.basename(f) or f,
+                                  "" if unused_only or _norm_dir(f) in used
+                                  else "   (no node in this scene)")
+                  for f in folders[:12]]
+        if len(folders) > 12:
+            listed.append("  ... and {} more".format(len(folders) - 12))
+        what = ("Only folders of bridge nodes that are not in this scene."
+                if unused_only else "Imports of the scene's bridge nodes are cleared; "
+                "their next Build starts from scratch.")
         choice = hou.ui.displayMessage(
-            "Delete {} files ({}) the bridge wrote to\n{}?\n\nThe import is cleared "
-            "too; the next Build exports and builds from scratch.".format(
-                len(paths), format_size(cache_size(paths)), config.bridge_dir),
+            "Delete {} bridge folder{} ({}, {} files) in\n{}?\n\n{}\n\n{} Only files "
+            "the bridge writes are deleted, then the emptied folders.".format(
+                len(folders), "" if len(folders) == 1 else "s",
+                format_size(cache_size(paths)), len(paths), root, "\n".join(listed),
+                what),
             buttons=("Delete", "Cancel"), default_choice=1, close_choice=1,
-            title="Gaea Bridge: Clear Cache")
+            title="Gaea Bridge: " + title)
         if choice != 0:
-            message = "Clear Cache cancelled."
+            message = title + " cancelled."
             _set_status(node, message)
             return message
-    clear_node_import(node)
-    try:
-        node.cook(force=True)  # the file nodes let go of the maps
-    except hou.OperationFailed:
-        pass
-    result = clear_cache_files(config)
-    message = "Cache cleared: {} files ({}) deleted from {}.".format(
-        len(result["removed"]), format_size(result["bytes"]), config.bridge_dir)
+    for other in affected:  # the file nodes let go of the maps first
+        _forget_import(other)
+        try:
+            other.cook(force=True)
+        except hou.OperationFailed:
+            pass
+    result = clear_cache_folders(folders, root)
+    message = "{}: {} folder{} in {} cleared, {} files ({}) deleted.".format(
+        title, len(folders), "" if len(folders) == 1 else "s", root,
+        len(result["removed"]), format_size(result["bytes"]))
     if result["failed"]:
         message += "  {} files are in use and were left: {}.".format(
             len(result["failed"]),
             ", ".join(os.path.basename(p).strip() for p in result["failed"][:4]))
-    message += "  Import cleared: the node passes its input through."
+    if affected:
+        message += "  Imports cleared on {} node{}.".format(
+            len(affected), "" if len(affected) == 1 else "s")
+    for other in affected:
+        if other.sessionId() != node.sessionId():
+            _set_status(other, "Cache cleared by {} on {}.".format(title, node.name()))
     _set_status(node, message)
     return message
+
+
+def clear_all_caches(node, confirm=True):
+    """Clear All button: every bridge folder next to this node's Bridge Dir
+    (all bridge nodes' of the scene and those left by deleted or renamed
+    ones), after the scene's nodes forgot their imports. Asks first."""
+    return _clear_caches(node, "Clear All", unused_only=False, confirm=confirm)
+
+
+def clear_unused_caches(node, confirm=True):
+    """Clear Unused button: only the bridge folders next to this node's Bridge
+    Dir that no bridge node of the scene uses (nodes deleted or renamed); the
+    scene's nodes and their caches stay. Asks first."""
+    return _clear_caches(node, "Clear Unused", unused_only=True, confirm=confirm)
 
 
 # --------------------------------------------------------------------------- #
