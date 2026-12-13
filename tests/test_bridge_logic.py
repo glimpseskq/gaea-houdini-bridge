@@ -731,12 +731,22 @@ class CraggyTests(unittest.TestCase):
         changed = ghb.write_template_copy(cfg, copy)
         self.assertEqual(changed[:3], ["Size", "Combine_Mode", "Combine_Ratio"])
         self.assertIn("mask file", changed)
+        self.assertIn("combine inputs ordered for the mask", changed)
         with open(copy, encoding="utf-8") as handle:
             data = json.load(handle)
         (craggy, _, _), (combine, _, _) = ghb.bridge_nodes_of_project(data, "Craggy")
         self.assertEqual(craggy["Size"], 0.8)
         self.assertNotIn("Ratio", craggy)  # each value lands on its own node
         self.assertEqual((combine["Ratio"], combine["Mode"]), (0.9, "Max"))
+        # The sample has Craggy on In: the copy puts the terrain there and
+        # Craggy on Input 2, so the effect follows the mask.
+        sources = dict(ghb._port_sources(combine))
+        terrain_file = [n for n in ghb._collect_nodes(data, "File", [])
+                        if n not in ghb.mask_file_nodes(data)][0]
+        self.assertEqual(sources["In"], terrain_file["Id"])
+        self.assertEqual(sources["Input2"], craggy["Id"])
+        # Already in that order: left alone.
+        self.assertFalse(ghb.order_masked_effect(craggy, combine))
         # The mask File feeds the Combine's Mask port; the terrain File both nodes.
         files = {n["Id"]: os.path.basename(str(n.get("FileName")))
                  for n in ghb._collect_nodes(data, "File", [])}

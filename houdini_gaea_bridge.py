@@ -1204,6 +1204,35 @@ COMPANION_NODES = {
 }
 
 
+# Kinds whose effect the Combine applies through the bridge's mask: the main
+# node must feed the Combine's Input 2 and the terrain under it its In, so the
+# effect lands only where the mask is (see COMBINE_PARAMS). Build copies are
+# rewired when the project has the two the other way round.
+MASKED_EFFECT_KINDS = ("Craggy",)
+
+
+def order_masked_effect(main_node, combine):
+    """In the Combine ``combine``: move ``main_node``'s output from In to
+    Input 2 and what was on Input 2 (the terrain) to In, when the project has
+    them the other way round. Returns True when the copy was rewired."""
+    ports = combine.get("Ports")
+    if isinstance(ports, dict):
+        ports = ports.get("$values")
+    records = {}
+    for port in ports if isinstance(ports, list) else ():
+        if isinstance(port, dict) and isinstance(port.get("Record"), dict):
+            records[str(port.get("Name", "")).strip().casefold()] = port["Record"]
+    first, second = records.get("in"), records.get("input2")
+    if not first or not second:
+        return False
+    main_id = main_node.get("Id")
+    if first.get("From") != main_id or second.get("From") == main_id:
+        return False
+    for key in ("From", "FromPort"):
+        first[key], second[key] = second.get(key), first.get(key)
+    return True
+
+
 def _prefixed(prefix, specs):
     return tuple((prefix + spec[0],) + tuple(spec[1:]) for spec in specs)
 
@@ -1571,6 +1600,10 @@ def write_template_copy(config, destination):
                 values = {name: value for name, value in config.erosion_params.items()
                           if not (prefixes and name.startswith(prefixes))}
             changed += [prefix + name for name in apply_node_params(node, specs, values)]
+    if config.erosion_kind in MASKED_EFFECT_KINDS:
+        parts = bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
+        if order_masked_effect(parts[0][0], parts[1][0]):
+            changed.append("combine inputs ordered for the mask")
     if not config.build_tint:
         removed = strip_tint_exports(data, config)
         if removed:
