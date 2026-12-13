@@ -71,6 +71,10 @@ ASSETS = {
     # Low..Ultra controls.
     "Wizard2": {"type_name": "gaea_wizard2_bridge", "label": "Gaea Wizard2 Bridge",
                 "node_name": None, "profile": "erosion"},
+    # Surface category: Craggy blended back by a Combine (its Mask = the bridge's
+    # mask input). One tab with both nodes' values; one output, the height.
+    "Craggy": {"type_name": "gaea_craggy_bridge", "label": "Gaea Craggy Bridge",
+               "node_name": None, "profile": "erosion", "tint": False},
 }
 ASSET_TYPE_NAME = ASSETS["Erosion2"]["type_name"]
 ASSET_LABEL = ASSETS["Erosion2"]["label"]
@@ -661,7 +665,11 @@ def _enum_label(token):
 
 def _erosion_parm(node_kind, name, label, kind, default, low, high):
     parm_name = ghb.EROSION_PARM_PREFIX + name
-    help_text = "Gaea {} '{}' (default {}).".format(node_kind, name, default)
+    gaea_node, gaea_name = node_kind, name
+    for companion, prefix, _ in ghb.COMPANION_NODES.get(node_kind, ()):
+        if name.startswith(prefix):  # Combine_Ratio: Combine's 'Ratio'
+            gaea_node, gaea_name = companion, name[len(prefix):]
+    help_text = "Gaea {} '{}' (default {}).".format(gaea_node, gaea_name, default)
     # Every value triggers Auto Build on Change (if it's on); SuperColor's also
     # refresh the palette preview.
     callback = dict(script_callback=(SUPERCOLOR_CHANGED_CALLBACK if node_kind == "SuperColor"
@@ -1038,23 +1046,30 @@ def _layers_tab(node_kind="Erosion2"):
     labels = tuple(_mask_label(node_kind, layer) for layer in masks)
     layers = hou.FolderParmTemplate("layers_tab", "Gaea Layers",
                                     folder_type=hou.folderType.Tabs)
-    layers.addParmTemplate(hou.MenuParmTemplate(
+    height_source = hou.MenuParmTemplate(
         "height_source", "Height", ("gaea", "input"),
         menu_labels=("Gaea Result", "Input HeightField"), default_value=0,
         help="Gaea Result: the eroded terrain from Gaea. Input HeightField: keep the "
-             "original height and only add the Gaea masks to it."))
-    layers.addParmTemplate(hou.ToggleParmTemplate(
-        "keep_input_res", "Keep Input Resolution", default_value=True,
-        help="Resample every output onto the input HeightField's grid (HeightField "
-             "Layer, Replace), so it keeps the input's voxel size and resolution. "
-             "Off: outputs keep the resolution Gaea built at."))
-    layers.addParmTemplate(hou.MenuParmTemplate(
+             "original height and only add the Gaea masks to it.")
+    view_mask = hou.MenuParmTemplate(
         "view_mask", "Show Mask", ("none",) + masks,
         menu_labels=("None",) + labels, default_value=0,
         help="Preview on the Terrain output: put this mask into its 'mask' layer so "
              "it shows in red on the terrain. Set back to None before using the "
              "Terrain output downstream, or HeightField nodes will use that mask. "
-             "Each mask always has its own output ({}).".format(", ".join(labels))))
+             "Each mask always has its own output ({}).".format(", ".join(labels)))
+    if not masks:
+        # A height-only node (Craggy): both make no sense, but the network
+        # inside the asset reads them, so they stay as hidden defaults.
+        height_source.hide(True)
+        view_mask.hide(True)
+    layers.addParmTemplate(height_source)
+    layers.addParmTemplate(hou.ToggleParmTemplate(
+        "keep_input_res", "Keep Input Resolution", default_value=True,
+        help="Resample every output onto the input HeightField's grid (HeightField "
+             "Layer, Replace), so it keeps the input's voxel size and resolution. "
+             "Off: outputs keep the resolution Gaea built at."))
+    layers.addParmTemplate(view_mask)
     for layer in masks:
         _, gaea_port, what = MASK_INFO[layer]
         layers.addParmTemplate(_mask_folder(
@@ -1198,8 +1213,8 @@ def build(install_dir=None, node_kind="Erosion2"):
 
 
 def build_all(install_dir=None):
-    """Install every bridge: Gaea Erosion2, Erosion, SuperColor, Thermal2 and
-    Wizard2 Bridge."""
+    """Install every bridge: Gaea Erosion2, Erosion, SuperColor, Thermal2,
+    Wizard2 and Craggy Bridge."""
     return [build(install_dir, node_kind) for node_kind in ASSETS]
 
 

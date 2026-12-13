@@ -73,8 +73,11 @@ COLOR_LAYERS = tuple(COLOR_OUTPUT_MAPS)
 # Thermal2 (talus erosion) has no Flow: Out, Wear and Deposits only.
 THERMAL_OUTPUT_MAPS = {layer: DEFAULT_OUTPUT_MAPS[layer]
                        for layer in ("height", "wear", "sediment")}
+# Surface nodes (Craggy ...) change the height only: one output, no masks.
+HEIGHT_ONLY_OUTPUT_MAPS = {"height": DEFAULT_OUTPUT_MAPS["height"]}
 # Node kind -> the Export nodes its bridge expects (other kinds: DEFAULT_OUTPUT_MAPS).
-KIND_OUTPUT_MAPS = {"SuperColor": COLOR_OUTPUT_MAPS, "Thermal2": THERMAL_OUTPUT_MAPS}
+KIND_OUTPUT_MAPS = {"SuperColor": COLOR_OUTPUT_MAPS, "Thermal2": THERMAL_OUTPUT_MAPS,
+                    "Craggy": HEIGHT_ONLY_OUTPUT_MAPS}
 
 # Mask layers (everything but height) are normalized to 0..1 on import, and one of
 # them can be copied into the "mask" layer, which Houdini draws in the viewport and
@@ -1171,10 +1174,92 @@ SUPERCOLOR_PARAMS = (
     ("Amount", "Amount", "Process", "enum", "Low", SUPERCOLOR_AMOUNT, None),
 )
 
-# Gaea node kind (type name) -> its parameter spec: one bridge HDA per kind.
+# Craggy (QuadSpinner.Gaea.Nodes.Craggy, Gaea 2.3, Surface category): rocky
+# surface detail, ports In / Out only. Its bridge project blends it back with
+# a Combine whose Mask port takes the bridge's mask (see COMPANION_NODES).
+CRAGGY_PARAMS = (
+    ("Size", "Size", "Craggy", "float", 1.5, 0.2, 2.0),
+    ("Depth", "Depth", "Craggy", "float", 0.5, 0.0, 1.0),
+    ("Shape", "Shape", "Craggy", "float", 0.5, 0.0, 1.0),
+    ("Seed", "Seed", "Craggy", "int", 0, 0, 65535),
+)
+
+# Combine (QuadSpinner.Gaea.Nodes.Combine, Gaea 2.3). Left to the project: Add
+# Input and Swap Inputs (editor buttons that rewire ports: a stored Swap
+# Inputs changes nothing in a build, checked with Swarm) and PortCount.
+# Where the Mask port is 0 the result is the In port; where it is 1, In and
+# Input 2 combined by Mode and Ratio.
+COMBINE_MODES = (
+    "Blend", "Add", "Screen", "Subtract", "Difference", "Multiply", "Divide",
+    "Divide2", "Max", "Min", "Hypotenuse", "Overlay", "Power", "Exclusion", "Dodge",
+    "Burn", "SoftLight", "HardLight", "PinLight", "GrainMerge", "GrainExtract",
+    "Reflect", "Glow", "Phoenix")
+COMBINE_PARAMS = (
+    ("Ratio", "Ratio", "Combine", "float", 0.5, 0.0, 1.0),
+    ("Mode", "Mode", "Combine", "enum", "Blend", COMBINE_MODES, None),
+    ("Clamp", "Output", "Combine", "enum", "Clamp", ("None", "Clamp", "Extend"), None),
+    ("Enhance", "Enhance", "Combine", "enum", "None",
+     ("None", "Autolevel", "Equalize"), None),
+)
+
+# Further Gaea nodes of a bridge's project whose values sit in the same tab:
+# kind -> ((node kind, parameter name prefix, spec), ...). The prefix keeps the
+# names of the two nodes apart (Combine_Ratio); the companion is the node of
+# that kind the main node feeds (else the only one in the project).
+COMPANION_NODES = {
+    "Craggy": (("Combine", "Combine_", COMBINE_PARAMS),),
+}
+
+
+def _prefixed(prefix, specs):
+    return tuple((prefix + spec[0],) + tuple(spec[1:]) for spec in specs)
+
+
+# Gaea node kind (type name) -> its parameter spec: one bridge HDA per kind
+# (companion nodes' parameters appended, prefixed).
 EROSION_SPECS = {"Erosion2": EROSION2_PARAMS, "Erosion": EROSION1_PARAMS,
                  "SuperColor": SUPERCOLOR_PARAMS, "Thermal2": THERMAL2_PARAMS,
                  "Wizard2": WIZARD2_PARAMS}
+EROSION_SPECS["Craggy"] = CRAGGY_PARAMS + _prefixed(
+    "Combine_", COMPANION_NODES["Craggy"][0][2])
+
+
+def spec_parts(kind):
+    """[(Gaea node kind, prefix, spec)]: the main node's own parameters (prefix
+    "") and each companion node's, unprefixed."""
+    companions = COMPANION_NODES.get(kind, ())
+    prefixes = tuple(prefix for _, prefix, _ in companions)
+    main = tuple(spec for spec in erosion_spec(kind)
+                 if not (prefixes and spec[0].startswith(prefixes)))
+    return [(kind, "", main)] + [(ckind, prefix, specs)
+                                 for ckind, prefix, specs in companions]
+
+
+def find_companion_node(data, main_node, kind):
+    """The ``kind`` node (e.g. Combine) that ``main_node`` feeds, else the only
+    one of that kind in the project."""
+    nodes = _collect_nodes(data, kind, [])
+    linked = [node for node in nodes
+              if any(source == main_node.get("Id") for _, source in _port_sources(node))]
+    candidates = linked or nodes
+    if not candidates:
+        raise ValueError("The Gaea project has no {} node.".format(kind))
+    if len(candidates) > 1:
+        raise ValueError("The project has several {} nodes fed by {} ({}); keep "
+                         "one.".format(kind, main_node.get("Name"), ", ".join(
+                             repr(n.get("Name")) for n in candidates)))
+    return candidates[0]
+
+
+def bridge_nodes_of_project(data, kind, node_name=""):
+    """[(Gaea node dict, prefix, spec)] a bridge of ``kind`` drives in a parsed
+    project: its main node and its companions (see COMPANION_NODES)."""
+    main = find_erosion_node(data, node_name, kind)
+    found = []
+    for part_kind, prefix, specs in spec_parts(kind):
+        node = main if not prefix else find_companion_node(data, main, part_kind)
+        found.append((node, prefix, specs))
+    return found
 
 
 def erosion_spec(kind):
@@ -1465,8 +1550,12 @@ def _srgb_to_linear(value):
 def read_erosion_params(path, node_name="", kind="Erosion2"):
     """Erosion values of a project: stored values, Gaea defaults for the rest
     (Gaea only saves values that differ from the default)."""
-    return read_node_params(find_erosion_node(_load_project(path), node_name, kind),
-                            erosion_spec(kind))
+    values = {}
+    for node, prefix, specs in bridge_nodes_of_project(_load_project(path), kind,
+                                                        node_name):
+        values.update({prefix + name: value
+                       for name, value in read_node_params(node, specs).items()})
+    return values
 
 
 def write_template_copy(config, destination):
@@ -1478,9 +1567,17 @@ def write_template_copy(config, destination):
     data = _load_project(config.gaea_project)
     changed = []
     if config.use_template:
-        changed += apply_node_params(
-            find_erosion_node(data, config.erosion_node, config.erosion_kind),
-            erosion_spec(config.erosion_kind), config.erosion_params)
+        parts = bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
+        prefixes = tuple(prefix for _, prefix, _ in parts if prefix)
+        for node, prefix, specs in parts:
+            if prefix:
+                values = {name[len(prefix):]: value
+                          for name, value in config.erosion_params.items()
+                          if name.startswith(prefix)}
+            else:
+                values = {name: value for name, value in config.erosion_params.items()
+                          if not (prefixes and name.startswith(prefixes))}
+            changed += [prefix + name for name in apply_node_params(node, specs, values)]
     if not config.build_tint:
         removed = strip_tint_exports(data, config)
         if removed:
@@ -1559,7 +1656,7 @@ def validate_build(config):
         try:
             data = _load_project(config.gaea_project)
             if config.use_template:
-                find_erosion_node(data, config.erosion_node, config.erosion_kind)
+                bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
         except (ValueError, OSError) as error:
             problems.append(str(error))
     return problems

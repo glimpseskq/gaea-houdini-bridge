@@ -690,6 +690,73 @@ class Wizard2Tests(unittest.TestCase):
         self.assertEqual(ghb.check_project_paths(cfg), [])
 
 
+class CraggyTests(unittest.TestCase):
+    """Gaea Craggy Bridge: Craggy and its Combine in one tab, height only."""
+
+    SAMPLE = os.path.join(HERE, "..", "GaeaTerrain", "craggy.terrain")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_spec_and_outputs(self):
+        names = [spec[0] for spec in ghb.erosion_spec("Craggy")]
+        self.assertEqual(names, ["Size", "Depth", "Shape", "Seed", "Combine_Ratio",
+                                 "Combine_Mode", "Combine_Clamp", "Combine_Enhance"])
+        parts = ghb.spec_parts("Craggy")
+        self.assertEqual([(kind, prefix, len(specs)) for kind, prefix, specs in parts],
+                         [("Craggy", "", 4), ("Combine", "Combine_", 4)])
+        self.assertEqual(ghb.spec_parts("Erosion2"), [("Erosion2", "", ghb.EROSION2_PARAMS)])
+        self.assertEqual(ghb.output_maps_for_kind("Craggy"), {"height": "output_height.exr"})
+        self.assertEqual(ghb.mask_layers_for_kind("Craggy"), ())
+
+    @unittest.skipUnless(os.path.isfile(SAMPLE), "sample project not present")
+    def test_sample_project(self):
+        values = ghb.read_erosion_params(self.SAMPLE, kind="Craggy")
+        self.assertEqual(values["Seed"], 34696)
+        self.assertEqual(values["Size"], 1.5)                 # Gaea default
+        self.assertEqual(values["Combine_Ratio"], 0.5)       # Combine defaults
+        self.assertEqual(values["Combine_Mode"], "Blend")
+        cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, "b"),
+                               gaea_project=self.SAMPLE, erosion_kind="Craggy",
+                               use_template=True,
+                               output_maps=ghb.output_maps_for_kind("Craggy"),
+                               erosion_params=dict(values, Size=0.8,
+                                                   Combine_Ratio=0.9,
+                                                   Combine_Mode="Max"))
+        copy = ghb.template_build_path(cfg)
+        changed = ghb.write_template_copy(cfg, copy)
+        self.assertEqual(changed[:3], ["Size", "Combine_Mode", "Combine_Ratio"])
+        self.assertIn("mask file", changed)
+        with open(copy, encoding="utf-8") as handle:
+            data = json.load(handle)
+        (craggy, _, _), (combine, _, _) = ghb.bridge_nodes_of_project(data, "Craggy")
+        self.assertEqual(craggy["Size"], 0.8)
+        self.assertNotIn("Ratio", craggy)  # each value lands on its own node
+        self.assertEqual((combine["Ratio"], combine["Mode"]), (0.9, "Max"))
+        # The mask File feeds the Combine's Mask port; the terrain File both nodes.
+        files = {n["Id"]: os.path.basename(str(n.get("FileName")))
+                 for n in ghb._collect_nodes(data, "File", [])}
+        self.assertEqual(sorted(files.values()), ["input_height.exr", "input_mask.exr"])
+        cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(cfg), [])
+        shutil_copy = __import__("shutil").copy
+        shutil_copy(self.SAMPLE, os.path.join(self.tmp, "craggy.terrain"))
+        self.assertTrue(ghb.find_project_for_kind(self.tmp, "Craggy").endswith(
+            "craggy.terrain"))
+
+    def test_companion_must_exist(self):
+        nodes = {"1": {"$type": "QuadSpinner.Gaea.Nodes.Craggy, Gaea.Nodes", "Id": 1,
+                       "Name": "Craggy"}}
+        data = {"Assets": {"$values": [{"Terrain": {"Nodes": nodes}}]}}
+        with self.assertRaises(ValueError) as raised:
+            ghb.bridge_nodes_of_project(data, "Craggy")
+        self.assertIn("no Combine node", str(raised.exception))
+
+
 class _ResNode:
     """A bridge node with Export / Build Resolution menus, wired by inputs."""
 

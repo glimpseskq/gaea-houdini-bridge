@@ -38,10 +38,10 @@ Terrain + masks / color ◀── output/output_*.exr ◀───────�
    ```python
    exec(open(r"C:/path/to/BridgeHGH/build_gaea_bridge_hda.py").read())
    ```
-   Five nodes appear in the SOP Tab menu: **Gaea Erosion2 Bridge**, **Gaea Erosion
-   Bridge** (the older Erosion node), **Gaea Wizard2 Bridge**, **Gaea Thermal2 Bridge**
-   and **Gaea SuperColor Bridge**. They work the same; each exposes its own Gaea
-   node's parameters.
+   Six nodes appear in the SOP Tab menu: **Gaea Erosion2 Bridge**, **Gaea Erosion
+   Bridge** (the older Erosion node), **Gaea Wizard2 Bridge**, **Gaea Thermal2 Bridge**,
+   **Gaea Craggy Bridge** and **Gaea SuperColor Bridge**. They work the same; each
+   exposes its own Gaea node's parameters (Craggy: also its Combine's).
 
 ## Gaea project (once)
 
@@ -52,6 +52,7 @@ Terrain + masks / color ◀── output/output_*.exr ◀───────�
 |-------------|-------------|
 | Erosion2 / Erosion / Wizard2 Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
 | Thermal2 Out / Wear / Deposits (no Flow) | `output_height` / `output_wear` / `output_sediment` |
+| Craggy → Combine (In ← terrain File, Input 2 ← Craggy, Mask ← mask File) Out | `output_height` |
 | color map (Tint nodes → Combine), optional | `output_tint_combine` |
 | SuperColor Out | `output_supercolor` |
 | Mask / AreaMask / Texture port ← second `File` node | loads `<Bridge Dir>/input_mask.exr` (node input 2) |
@@ -67,7 +68,7 @@ never has to point at the bridge folder. Each bridge node works in its own folde
 1. Connect a HeightField (and optionally a mask) to the node.
 2. **Paths** tab, once: **Gaea Exe** (shared by every bridge node). Each node finds its
    project by itself (`erosion2.terrain` / `erosion.terrain` / `wizard2.terrain` /
-   `thermal2.terrain` / `supercolor.terrain`, else
+   `thermal2.terrain` / `craggy.terrain` / `supercolor.terrain`, else
    any project with that node) in the scene folder or next to `houdini_gaea_bridge.py`,
    subfolders included;
    set **Gaea Project** only to pick a specific file. **Check Paths** shows what is in
@@ -83,7 +84,7 @@ Tabs (each has the same Build | Build Chain | Cancel row and Status):
   **Clear Import**; **Clear Cache** deletes every file the node wrote to its Bridge Dir
   and the emptied folder; **Clear All** does it for every bridge folder next to it
   (also those of deleted or renamed nodes).
-- **Erosion** / **Wizard2** / **Thermal2** / **SuperColor** — *Use ... Template* exposes all parameters of the
+- **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **SuperColor** — *Use ... Template* exposes all parameters of the
   project's Gaea node; *Auto Build on Change* rebuilds after every edit (the node is
   locked until the import). SuperColor shows the chosen palette (read from Gaea's
   `Resources/Color/*.clut`); **Choose Palette...** opens a window with every palette
