@@ -1599,6 +1599,48 @@ class ClearCacheTests(unittest.TestCase):
         self.assertIn(shown, listed)
         self.assertNotIn(height, listed)
 
+    def test_clear_removes_the_emptied_folders(self):
+        self._bridge_files()
+        result = ghb.clear_cache_files(self.cfg)
+        self.assertFalse(os.path.exists(self.cfg.bridge_dir))  # output/ and all
+        self.assertIn(self.cfg.bridge_dir, result["folders"])
+
+    def test_clear_all_cleans_every_bridge_folder_and_nothing_else(self):
+        root = os.path.join(self.tmp, "gh_bridge")
+        live = ghb.BridgeConfig(bridge_dir=os.path.join(root, "gaea_erosion2_bridge1"))
+        _write(live.input_path, b"x" * 10)
+        _write(live.manifest_path)
+        _write(os.path.join(live.output_dir, "output_height.exr"), b"x" * 10)
+        # A deleted Thermal2 node's folder, with its extra mask input.
+        old = os.path.join(root, "gaea_thermal2_bridge1")
+        for name in ("input_height.exr", "gh_bridge_manifest.json",
+                     "input_sediment_removal.exr", "output/output_wear.exr"):
+            _write(os.path.join(old, name))
+        # Left by an earlier Clear Cache: only an empty output folder.
+        empty = os.path.join(root, "gaea_erosion1_bridge1", "output")
+        os.makedirs(empty)
+        # Not a bridge's: no marker file, so untouched even with a matching name.
+        other = os.path.join(root, "my_stuff")
+        _write(os.path.join(other, "output", "output_height.exr"))
+        # The user's own file in a bridge folder keeps that folder.
+        mine = os.path.join(live.output_dir, "my_render.exr")
+        _write(mine)
+
+        folders = ghb.bridge_cache_folders(root)
+        self.assertEqual(sorted(os.path.basename(f) for f in folders),
+                         ["gaea_erosion1_bridge1", "gaea_erosion2_bridge1",
+                          "gaea_thermal2_bridge1"])
+        result = ghb.clear_all_cache_files(root)
+        self.assertEqual(result["folders"], 3)
+        self.assertEqual(len(result["removed"]), 7)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(os.path.dirname(empty)))
+        self.assertTrue(os.path.isfile(mine))
+        self.assertFalse(os.path.exists(live.input_path))
+        self.assertTrue(os.path.isfile(os.path.join(other, "output", "output_height.exr")))
+        self.assertTrue(os.path.isdir(root))  # the root itself stays
+        self.assertEqual(ghb.clear_all_cache_files(root)["removed"], [])
+
     def test_empty_folder_and_sizes(self):
         self.assertEqual(ghb.cache_files(self.cfg), [])
         self.assertEqual(ghb.clear_cache_files(self.cfg)["removed"], [])

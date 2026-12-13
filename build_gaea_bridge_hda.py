@@ -207,6 +207,11 @@ import houdini_gaea_bridge as ghb
 ghb.clear_cache(kwargs['node'])
 """.strip()
 
+CLEAR_ALL_CALLBACK = r"""
+import houdini_gaea_bridge as ghb
+ghb.clear_all_caches(kwargs['node'])
+""".strip()
+
 CANCEL_CALLBACK = r"""
 import houdini_gaea_bridge as ghb
 ghb.cancel_build(kwargs['node'])
@@ -962,12 +967,20 @@ def _build_parm_template_group(node_kind="Erosion2"):
         "on disk, so the next Build may come straight from the cache.")
     clear_import.setJoinWithNext(True)
     bridge.addParmTemplate(clear_import)
-    bridge.addParmTemplate(_button(
+    clear_cache = _button(
         "clear_cache", "Clear Cache", CLEAR_CACHE_CALLBACK,
         "Delete every file this node wrote to its Bridge Dir (exported input and "
-        "mask, build copy of the project, Gaea's outputs, display copies) and clear "
-        "the import. Frees disk space; the next Build starts from scratch. Asks "
-        "first."))
+        "mask, build copy of the project, Gaea's outputs, display copies), then the "
+        "folder itself once empty, and clear the import. Frees disk space; the next "
+        "Build starts from scratch. Asks first.")
+    clear_cache.setJoinWithNext(True)
+    bridge.addParmTemplate(clear_cache)
+    bridge.addParmTemplate(_button(
+        "clear_all_caches", "Clear All", CLEAR_ALL_CALLBACK,
+        "Clear Cache for every bridge folder next to this node's Bridge Dir (by "
+        "default C:/Temp/gh_bridge/<node name>): all bridge nodes of the scene and "
+        "the folders left by deleted or renamed ones. Only files the bridge writes "
+        "are deleted, then the empty folders. Lists them and asks first."))
     g.append(bridge)
 
     g.append(_erosion_tab(node_kind))
