@@ -1036,6 +1036,22 @@ THERMAL2_PARAMS = (
     ("FeatureScale", "Feature Scale", "Scale", "float", 25.0, 1.0, 300.0),
 )
 
+# Wizard2 (QuadSpinner.Gaea.Nodes.Wizard2, Gaea 2.3): Gaea's one-node erosion
+# preset, every control a Low / Med / High / Ultra step (enum Generic4). Same
+# outputs as Erosion2 (Out, Flow, Wear, Deposits); the Mask port is the one
+# every maskable Gaea node has.
+WIZARD2_LEVELS = ("Low", "Med", "High", "Ultra")
+WIZARD2_PARAMS = (
+    ("Power", "Power", "Erosion", "enum", "Low", WIZARD2_LEVELS, None),
+    ("Depth", "Depth", "Erosion", "enum", "Med", WIZARD2_LEVELS, None),
+    ("Scale", "Scale", "Erosion", "enum", "High", WIZARD2_LEVELS, None),
+    ("Deposits", "Deposits", "Erosion", "enum", "Med", WIZARD2_LEVELS, None),
+    ("Flow", "Flow", "Erosion", "enum", "Low", WIZARD2_LEVELS, None),
+    ("Shape", "Shape", "Erosion", "enum", "Med", WIZARD2_LEVELS, None),
+    ("Detail", "Detail", "Erosion", "enum", "High", WIZARD2_LEVELS, None),
+    ("Seed", "Seed", "Erosion", "int", 0, 0, 65535),
+)
+
 # SuperColor (QuadSpinner.Gaea.Nodes.SuperColor, Gaea 2.3): a color map from a
 # palette of Gaea's CLUT library. Range is a Float2 ("float2": default (x, y),
 # min, max per component; stored as {"X": .., "Y": ..}). The palette itself is
@@ -1061,7 +1077,8 @@ SUPERCOLOR_PARAMS = (
 
 # Gaea node kind (type name) -> its parameter spec: one bridge HDA per kind.
 EROSION_SPECS = {"Erosion2": EROSION2_PARAMS, "Erosion": EROSION1_PARAMS,
-                 "SuperColor": SUPERCOLOR_PARAMS, "Thermal2": THERMAL2_PARAMS}
+                 "SuperColor": SUPERCOLOR_PARAMS, "Thermal2": THERMAL2_PARAMS,
+                 "Wizard2": WIZARD2_PARAMS}
 
 
 def erosion_spec(kind):
@@ -3854,6 +3871,66 @@ def _chain_step(chain, ok, wait):
     call["inside"] = False
     if call["failed"]:
         _finish_chain(chain, False)
+
+
+# Export Resolution and Build Resolution: what Apply Resolution to Chain copies.
+RESOLUTION_PARMS = ("downsample", "build_resolution")
+
+
+def apply_resolution_to_chain(node):
+    """Apply to Chain button: give every bridge node above ``node`` (the nodes
+    Build Chain would build, see upstream_bridges) this node's Export
+    Resolution and Build Resolution, in one undo step. Export Resolution stays
+    relative to each node's own input (1/2 = half its voxels per axis). Returns
+    the status message."""
+    import hou
+
+    others = [n for n in upstream_bridges(node) if n.sessionId() != node.sessionId()]
+    labels = []
+    for name in RESOLUTION_PARMS:
+        parm = node.parm(name)
+        if parm is not None:
+            labels.append("{} {}".format(parm.description(), _menu_label(parm)))
+    if not others:
+        message = "Apply to Chain: no bridge nodes above this one."
+        _set_status(node, message)
+        return message
+    busy = [n.name() for n in others if is_building(n) or is_chain_running(n)]
+    if busy:
+        message = "Apply to Chain not done: {} building. Cancel or wait first.".format(
+            ", ".join(busy))
+        _set_status(node, message)
+        return message
+    changed, same = [], []
+    with hou.undos.group("Gaea Bridge: apply resolution to chain"):
+        for other in others:
+            differs = False
+            for name in RESOLUTION_PARMS:
+                source, target = node.parm(name), other.parm(name)
+                if source is None or target is None:
+                    continue
+                if target.eval() != source.eval():
+                    target.set(source.eval())
+                    differs = True
+            (changed if differs else same).append(other.name())
+    message = "Applied {} to {} node{} above: {}.".format(
+        ", ".join(labels), len(others), "" if len(others) == 1 else "s",
+        ", ".join(changed) if changed else "none needed a change")
+    if changed and same:
+        message += "  Already set: {}.".format(", ".join(same))
+    if changed:
+        message += "  Build Chain rebuilds them at the new resolution."
+    _set_status(node, message)
+    return message
+
+
+def _menu_label(parm):
+    """The label shown for a menu parameter's current value ("1/2", "2K")."""
+    try:
+        template = parm.parmTemplate()
+        return template.menuLabels()[template.menuItems().index(parm.evalAsString())]
+    except (AttributeError, ValueError, IndexError):
+        return parm.evalAsString()
 
 
 # --------------------------------------------------------------------------- #

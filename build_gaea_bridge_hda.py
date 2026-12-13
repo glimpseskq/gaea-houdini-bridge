@@ -67,6 +67,10 @@ ASSETS = {
     # (no Flow), so three outputs: Terrain, Wear, Deposits; no Tint tab.
     "Thermal2": {"type_name": "gaea_thermal2_bridge", "label": "Gaea Thermal2 Bridge",
                  "node_name": None, "profile": "erosion", "tint": False},
+    # Gaea's one-node erosion preset: Erosion2's outputs and Tint, seven
+    # Low..Ultra controls.
+    "Wizard2": {"type_name": "gaea_wizard2_bridge", "label": "Gaea Wizard2 Bridge",
+                "node_name": None, "profile": "erosion"},
 }
 ASSET_TYPE_NAME = ASSETS["Erosion2"]["type_name"]
 ASSET_LABEL = ASSETS["Erosion2"]["label"]
@@ -100,7 +104,7 @@ def _mask_layers(node_kind):
 
 # Nodes whose outputs are labelled with Gaea's own port names (Thermal2:
 # "Deposits"); the older bridges keep their labels (Sediment).
-GAEA_LABEL_KINDS = ("Thermal2",)
+GAEA_LABEL_KINDS = ("Thermal2", "Wizard2")
 
 
 def _mask_label(node_kind, layer):
@@ -191,6 +195,11 @@ ghb.run_full_cycle(kwargs['node'])
 CHAIN_CALLBACK = r"""
 import houdini_gaea_bridge as ghb
 ghb.build_chain(kwargs['node'])
+""".strip()
+
+APPLY_RESOLUTION_CALLBACK = r"""
+import houdini_gaea_bridge as ghb
+ghb.apply_resolution_to_chain(kwargs['node'])
 """.strip()
 
 CLEAR_CACHE_CALLBACK = r"""
@@ -887,13 +896,20 @@ def _build_parm_template_group(node_kind="Erosion2"):
         menu_labels=("Full", "1/2", "1/3", "1/4"), default_value=0,
         help="Export resolution relative to the input HeightField. The terrain keeps "
              "its size; only the pixel count drops (1/2 = half the voxels per axis)."))
-    bridge.addParmTemplate(hou.MenuParmTemplate(
+    build_res = hou.MenuParmTemplate(
         "build_resolution", "Build Resolution",
         ("0", "512", "1024", "2048", "4096", "8192", "16384"),
         menu_labels=("From Project", "512", "1K", "2K", "4K", "8K", "16K"),
         default_value=0,
         help="Resolution Gaea builds at (Swarm --resolution). From Project = the "
-             "project's Terrain Definition. Lower = faster previews."))
+             "project's Terrain Definition. Lower = faster previews.")
+    build_res.setJoinWithNext(True)
+    bridge.addParmTemplate(build_res)
+    bridge.addParmTemplate(_button(
+        "apply_resolution", "Apply to Chain", APPLY_RESOLUTION_CALLBACK,
+        "Give every Gaea bridge node above this one (the nodes Build Chain builds) "
+        "this node's Export Resolution and Build Resolution, in one undo step. "
+        "Export Resolution stays relative to each node's own input."))
     mask_layer = hou.StringParmTemplate(
         "mask_input_layer", "Mask Input Layer", 1, default_value=("auto",),
         menu_items=("auto", "mask", "height"),
@@ -1169,8 +1185,8 @@ def build(install_dir=None, node_kind="Erosion2"):
 
 
 def build_all(install_dir=None):
-    """Install every bridge: Gaea Erosion2 Bridge, Gaea Erosion Bridge, Gaea
-    SuperColor Bridge and Gaea Thermal2 Bridge."""
+    """Install every bridge: Gaea Erosion2, Erosion, SuperColor, Thermal2 and
+    Wizard2 Bridge."""
     return [build(install_dir, node_kind) for node_kind in ASSETS]
 
 

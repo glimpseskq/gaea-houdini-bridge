@@ -637,6 +637,144 @@ class Thermal2Tests(unittest.TestCase):
         self.assertEqual(ghb.check_project_paths(cfg), [])
 
 
+class Wizard2Tests(unittest.TestCase):
+    """Gaea Wizard2 Bridge: Low..Ultra controls, Erosion2's outputs and Tint."""
+
+    SAMPLE = os.path.join(HERE, "..", "GaeaTerrain", "wizard2.terrain")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_spec_matches_gaea(self):
+        names = [spec[0] for spec in ghb.WIZARD2_PARAMS]
+        self.assertEqual(names, ["Power", "Depth", "Scale", "Deposits", "Flow", "Shape",
+                                 "Detail", "Seed"])
+        for name, _, _, kind, default, low, _ in ghb.WIZARD2_PARAMS:
+            if kind == "enum":
+                self.assertEqual(low, ("Low", "Med", "High", "Ultra"), name)
+                self.assertIn(default, low, name)
+        self.assertIs(ghb.erosion_spec("Wizard2"), ghb.WIZARD2_PARAMS)
+        self.assertEqual(ghb.output_maps_for_kind("Wizard2"), ghb.DEFAULT_OUTPUT_MAPS)
+        self.assertEqual(ghb.mask_layers_for_kind("Wizard2"), ghb.MASK_LAYERS)
+        self.assertEqual(ghb.extra_mask_inputs("Wizard2"), ())
+
+    @unittest.skipUnless(os.path.isfile(SAMPLE), "sample project not present")
+    def test_sample_project(self):
+        values = ghb.read_erosion_params(self.SAMPLE, kind="Wizard2")
+        self.assertEqual(values["Seed"], 63963)
+        self.assertEqual(values["Power"], "Low")  # not saved: Gaea default
+        # Found by name; a Wizard2 project is never taken for another kind.
+        shutil_copy = __import__("shutil").copy
+        shutil_copy(self.SAMPLE, os.path.join(self.tmp, "wizard2.terrain"))
+        self.assertTrue(ghb.find_project_for_kind(self.tmp, "Wizard2").endswith(
+            "wizard2.terrain"))
+        self.assertIsNone(ghb.find_project_for_kind(self.tmp, "Erosion2"))
+        cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, "b"),
+                               gaea_project=self.SAMPLE, erosion_kind="Wizard2",
+                               use_template=True, build_tint=True,
+                               erosion_params={"Power": "Ultra", "Detail": "Low",
+                                               "Seed": 63963})
+        copy = ghb.template_build_path(cfg)
+        changed = ghb.write_template_copy(cfg, copy)
+        self.assertEqual(sorted(changed[:2]), ["Detail", "Power"])
+        self.assertIn("mask file", changed)
+        with open(copy, encoding="utf-8") as handle:
+            data = json.load(handle)
+        node = ghb.find_erosion_node(data, kind="Wizard2")
+        self.assertEqual((node["Power"], node["Detail"], node["Seed"]), ("Ultra", "Low", 63963))
+        cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(cfg), [])
+
+
+class _ResNode:
+    """A bridge node with Export / Build Resolution menus, wired by inputs."""
+
+    _ids = iter(range(50000, 60000))
+
+    class _Menu:
+        def __init__(self, label, items, labels, index):
+            self.label, self.items, self.labels, self.index = label, items, labels, index
+
+        def eval(self):
+            return self.index
+
+        def evalAsString(self):  # noqa: N802
+            return self.items[self.index]
+
+        def set(self, value):
+            self.index = value
+
+        def description(self):
+            return self.label
+
+        def parmTemplate(self):  # noqa: N802
+            menu = self
+
+            class _T:
+                def menuItems(self):  # noqa: N802
+                    return menu.items
+
+                def menuLabels(self):  # noqa: N802
+                    return menu.labels
+            return _T()
+
+    def __init__(self, name, inputs=(), down=0, build=0):
+        self._name, self._id, self._inputs = name, next(self._ids), list(inputs)
+        self._parms = {
+            "downsample": self._Menu("Export Resolution", ("1", "2", "3", "4"),
+                                     ("Full", "1/2", "1/3", "1/4"), down),
+            "build_resolution": self._Menu(
+                "Build Resolution", ("0", "512", "1024", "2048", "4096"),
+                ("From Project", "512", "1K", "2K", "4K"), build),
+            "_imported": _FakeParm(0), "erosion_kind": _FakeParm("Erosion2")}
+
+    def name(self):
+        return self._name
+
+    def sessionId(self):  # noqa: N802
+        return self._id
+
+    def inputs(self):
+        return tuple(self._inputs)
+
+    def isBypassed(self):  # noqa: N802
+        return False
+
+    def parm(self, name):
+        return self._parms.get(name)
+
+
+class ApplyResolutionTests(unittest.TestCase):
+    def setUp(self):
+        self.statuses = []
+        self._set_status = ghb._set_status
+        ghb._set_status = lambda node, message: self.statuses.append(message)
+
+    def tearDown(self):
+        ghb._set_status = self._set_status
+
+    def test_copies_both_resolutions_to_every_bridge_above(self):
+        a = _ResNode("A")
+        b = _ResNode("B", [a], down=2, build=3)   # already 1/3 + 2K
+        c = _ResNode("C", [b], down=1, build=3)   # 1/2 + 2K
+        message = ghb.apply_resolution_to_chain(c)
+        for node in (a, b):
+            self.assertEqual(node.parm("downsample").eval(), 1)
+            self.assertEqual(node.parm("build_resolution").eval(), 3)
+        self.assertIn("Export Resolution 1/2, Build Resolution 2K", message)
+        self.assertIn("2 nodes above: A, B", message)
+        # A second press changes nothing.
+        self.assertIn("none needed a change", ghb.apply_resolution_to_chain(c))
+
+    def test_nothing_above(self):
+        self.assertIn("no bridge nodes above",
+                      ghb.apply_resolution_to_chain(_ResNode("alone")))
+
+
 class SuperColorTests(unittest.TestCase):
     """Gaea SuperColor Bridge: a color map instead of height + masks."""
 
