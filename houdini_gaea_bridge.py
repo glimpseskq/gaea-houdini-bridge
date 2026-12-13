@@ -598,25 +598,6 @@ def cache_size(paths):
     return total
 
 
-def clear_cache_files(config):
-    """Delete ``cache_files(config)``. Returns ``{"removed": [...], "failed":
-    [...], "bytes": freed}``; a file Windows still holds open is reported in
-    "failed" and left for next time."""
-    paths = cache_files(config)
-    size = cache_size(paths)
-    removed, failed = [], []
-    for path in paths:
-        try:
-            os.remove(path)
-            removed.append(path)
-        except OSError:
-            failed.append(path)
-    folders = remove_empty_bridge_dirs(config.bridge_dir, config.output_subdir)
-    freed = size - cache_size(failed)
-    return {"removed": removed, "failed": failed, "bytes": max(0, freed),
-            "folders": folders}
-
-
 def remove_empty_bridge_dirs(bridge_dir, output_subdir=DEFAULT_OUTPUT_SUBDIR,
                              keep_root=False):
     """Remove the bridge's own folders once empty: the display copies, the
@@ -696,11 +677,23 @@ def bridge_cache_folders(root):
     return found
 
 
-def clear_all_cache_files(root):
-    """Delete the bridge files of every folder from bridge_cache_folders(root)
-    and remove the folders once empty (``root`` itself stays). Returns
-    ``{"folders": n, "removed": [...], "failed": [...], "bytes": freed}``."""
-    folders = bridge_cache_folders(root)
+def unused_cache_folders(root, used_dirs):
+    """The bridge folders of ``root`` no bridge node uses: ``used_dirs`` are
+    the Bridge Dirs of the scene's nodes."""
+    used = {_norm_dir(path) for path in used_dirs}
+    return [folder for folder in bridge_cache_folders(root)
+            if _norm_dir(folder) not in used]
+
+
+def _norm_dir(path):
+    return os.path.normcase(os.path.normpath(path))
+
+
+def clear_cache_folders(folders, root=None):
+    """Delete the bridge files of ``folders`` (see folder_cache_files) and
+    remove each folder once empty; ``root`` itself stays. A file Windows still
+    holds open is reported in "failed" and left. Returns ``{"folders": n,
+    "removed": [...], "failed": [...], "bytes": freed}``."""
     paths = [path for folder in folders for path in folder_cache_files(folder)]
     size = cache_size(paths)
     removed, failed = [], []
@@ -2154,8 +2147,8 @@ def check_disk_space(path, image_size, data_type="fp32", free=None):
     if free < need:
         raise RuntimeError(
             "Not enough disk space to export to {}: about {} needed, {} free. Free some "
-            "space on that drive (Clear Cache on bridge nodes you don't use frees "
-            "their files), or lower Export Resolution.".format(
+            "space on that drive (Clear Unused frees the folders of bridge nodes no "
+            "longer in the scene), or lower Export Resolution.".format(
                 folder, format_size(need), format_size(free)))
 
 
@@ -3504,10 +3497,10 @@ def import_into_node(node, config=None, set_display=True):
             "mask_peaks": peaks, "tint": tint, "message": message}
 
 
-def clear_node_import(node):
-    """Forget the imported files: the node passes its input through again.
-
-    Also switches Auto Import off, otherwise it would bring the files right back.
+def _forget_import(node):
+    """Forget the imported files before Clear All deletes them: the node passes
+    its input through again. Also switches Auto Import off, otherwise it would
+    bring the files right back.
     """
     if node.parm("auto_import") is not None and node.parm("auto_import").eval():
         node.parm("auto_import").set(0)
@@ -4127,55 +4120,8 @@ def _menu_label(parm):
 
 
 # --------------------------------------------------------------------------- #
-# Clear Cache: delete the files the bridge wrote
+# Clear Unused / Clear All: delete the files bridges wrote
 # --------------------------------------------------------------------------- #
-
-def clear_cache(node, confirm=True):
-    """Clear Cache button: clear the import, then delete every file this node's
-    bridge wrote (exported input and mask, manifest, build copy, Gaea outputs,
-    display copies). The next Build exports and builds from scratch. Returns
-    the status message."""
-    import hou
-
-    if is_building(node) or is_chain_running(node):
-        message = "Clear Cache: a build is running for this node; cancel it first."
-        _set_status(node, message)
-        return message
-    config = config_from_node(node)
-    paths = cache_files(config)
-    if not paths:
-        message = "Clear Cache: nothing to delete in {}.".format(config.bridge_dir)
-        _set_status(node, message)
-        return message
-    if confirm and hou.isUIAvailable():
-        choice = hou.ui.displayMessage(
-            "Delete {} files ({}) the bridge wrote to\n{}?\n\nThe import is cleared "
-            "too; the next Build exports and builds from scratch.".format(
-                len(paths), format_size(cache_size(paths)), config.bridge_dir),
-            buttons=("Delete", "Cancel"), default_choice=1, close_choice=1,
-            title="Gaea Bridge: Clear Cache")
-        if choice != 0:
-            message = "Clear Cache cancelled."
-            _set_status(node, message)
-            return message
-    clear_node_import(node)
-    try:
-        node.cook(force=True)  # the file nodes let go of the maps
-    except hou.OperationFailed:
-        pass
-    result = clear_cache_files(config)
-    message = "Cache cleared: {} files ({}) deleted from {}{}.".format(
-        len(result["removed"]), format_size(result["bytes"]), config.bridge_dir,
-        ", folder removed" if any(_same_path(f, config.bridge_dir)
-                                  for f in result["folders"]) else "")
-    if result["failed"]:
-        message += "  {} files are in use and were left: {}.".format(
-            len(result["failed"]),
-            ", ".join(os.path.basename(p).strip() for p in result["failed"][:4]))
-    message += "  Import cleared: the node passes its input through."
-    _set_status(node, message)
-    return message
-
 
 def bridge_nodes_in_scene():
     """Every Gaea bridge node of the scene, whichever kind."""
@@ -4189,71 +4135,100 @@ def bridge_nodes_in_scene():
     return nodes
 
 
-def clear_all_caches(node, confirm=True):
-    """Clear All button: delete the bridge files of every folder next to this
-    node's Bridge Dir (the default C:/Temp/gh_bridge/<node name> layout: all
-    bridge nodes' folders, also of deleted or renamed nodes) and the folders
-    themselves, after clearing the imports of the scene's bridge nodes that
-    use them. Only recognized bridge files are deleted. Returns the message."""
+def _cache_root(node):
+    """The folder holding the bridge folders: the parent of this node's Bridge
+    Dir (C:/Temp/gh_bridge for the default C:/Temp/gh_bridge/<node name>)."""
+    return os.path.dirname(os.path.normpath(config_from_node(node).bridge_dir))
+
+
+def _clear_caches(node, title, unused_only, confirm):
+    """Clear All / Clear Unused. ``unused_only``: only the folders no bridge
+    node of the scene uses (deleted or renamed nodes'), whose files nobody
+    holds; else every bridge folder, after the scene's nodes forgot their
+    imports. Lists the folders and asks first. Returns the status message."""
     import hou
 
-    config = config_from_node(node)
-    root = os.path.dirname(os.path.normpath(config.bridge_dir))
-    nodes = [n for n in bridge_nodes_in_scene()
-             if _is_within(config_from_node(n).bridge_dir, root)]
-    busy = [n.name() for n in nodes if is_building(n) or is_chain_running(n)]
+    root = _cache_root(node)
+    scene = [(n, _norm_dir(config_from_node(n).bridge_dir))
+             for n in bridge_nodes_in_scene()]
+    used = {folder for _, folder in scene}
+    if unused_only:
+        folders = unused_cache_folders(root, used)
+        affected = []
+    else:
+        folders = bridge_cache_folders(root)
+        affected = [n for n, folder in scene if _is_within(folder, root)]
+    busy = [n.name() for n in affected if is_building(n) or is_chain_running(n)]
     if busy:
-        message = "Clear All: {} building; cancel first.".format(", ".join(busy))
+        message = "{}: {} building; cancel first.".format(title, ", ".join(busy))
         _set_status(node, message)
         return message
-    folders = bridge_cache_folders(root)
-    paths = [path for folder in folders for path in folder_cache_files(folder)]
     if not folders:
-        message = "Clear All: no bridge caches in {}.".format(root)
+        message = "{}: nothing to delete in {}.".format(
+            title, root) if not unused_only else \
+            "{}: every bridge folder in {} belongs to a node of this scene.".format(
+                title, root)
         _set_status(node, message)
         return message
+    paths = [path for folder in folders for path in folder_cache_files(folder)]
     if confirm and hou.isUIAvailable():
-        in_scene = {os.path.normcase(os.path.normpath(config_from_node(n).bridge_dir))
-                    for n in nodes}
         listed = ["  {}{}".format(os.path.basename(f) or f,
-                                  "" if os.path.normcase(os.path.normpath(f)) in in_scene
+                                  "" if unused_only or _norm_dir(f) in used
                                   else "   (no node in this scene)")
                   for f in folders[:12]]
         if len(folders) > 12:
             listed.append("  ... and {} more".format(len(folders) - 12))
+        what = ("Only folders of bridge nodes that are not in this scene."
+                if unused_only else "Imports of the scene's bridge nodes are cleared; "
+                "their next Build starts from scratch.")
         choice = hou.ui.displayMessage(
-            "Delete the caches of {} bridge folders ({}, {} files) in\n{}?\n\n{}\n\n"
-            "Imports of the bridge nodes using them are cleared; their next Build "
-            "starts from scratch. Only files the bridge writes are deleted.".format(
-                len(folders), format_size(cache_size(paths)), len(paths), root,
-                "\n".join(listed)),
+            "Delete {} bridge folder{} ({}, {} files) in\n{}?\n\n{}\n\n{} Only files "
+            "the bridge writes are deleted, then the emptied folders.".format(
+                len(folders), "" if len(folders) == 1 else "s",
+                format_size(cache_size(paths)), len(paths), root, "\n".join(listed),
+                what),
             buttons=("Delete", "Cancel"), default_choice=1, close_choice=1,
-            title="Gaea Bridge: Clear All")
+            title="Gaea Bridge: " + title)
         if choice != 0:
-            message = "Clear All cancelled."
+            message = title + " cancelled."
             _set_status(node, message)
             return message
-    for other in nodes:  # the file nodes let go of the maps first
-        clear_node_import(other)
+    for other in affected:  # the file nodes let go of the maps first
+        _forget_import(other)
         try:
             other.cook(force=True)
         except hou.OperationFailed:
             pass
-    result = clear_all_cache_files(root)
-    message = "Cleared {} bridge folders in {}: {} files ({}) deleted.".format(
-        result["folders"], root, len(result["removed"]), format_size(result["bytes"]))
+    result = clear_cache_folders(folders, root)
+    message = "{}: {} folder{} in {} cleared, {} files ({}) deleted.".format(
+        title, len(folders), "" if len(folders) == 1 else "s", root,
+        len(result["removed"]), format_size(result["bytes"]))
     if result["failed"]:
         message += "  {} files are in use and were left: {}.".format(
             len(result["failed"]),
             ", ".join(os.path.basename(p).strip() for p in result["failed"][:4]))
-    if nodes:
+    if affected:
         message += "  Imports cleared on {} node{}.".format(
-            len(nodes), "" if len(nodes) == 1 else "s")
-    for other in nodes:
+            len(affected), "" if len(affected) == 1 else "s")
+    for other in affected:
         if other.sessionId() != node.sessionId():
-            _set_status(other, "Cache cleared by Clear All on {}.".format(node.name()))
+            _set_status(other, "Cache cleared by {} on {}.".format(title, node.name()))
     _set_status(node, message)
     return message
+
+
+def clear_all_caches(node, confirm=True):
+    """Clear All button: every bridge folder next to this node's Bridge Dir
+    (all bridge nodes' of the scene and those left by deleted or renamed
+    ones), after the scene's nodes forgot their imports. Asks first."""
+    return _clear_caches(node, "Clear All", unused_only=False, confirm=confirm)
+
+
+def clear_unused_caches(node, confirm=True):
+    """Clear Unused button: only the bridge folders next to this node's Bridge
+    Dir that no bridge node of the scene uses (nodes deleted or renamed); the
+    scene's nodes and their caches stay. Asks first."""
+    return _clear_caches(node, "Clear Unused", unused_only=True, confirm=confirm)
 
 
 # --------------------------------------------------------------------------- #

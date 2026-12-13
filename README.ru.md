@@ -81,9 +81,9 @@ HeightField ─▶ input_height.exr ─▶ Gaea: File ─▶ Erosion2 / SuperCol
 - **Bridge** — разрешение экспорта и сборки (**Apply to Chain** копирует оба во все
   ноды-мосты выше), слой маски; *Gaea GUI Workflow*
   (Export / Open in Gaea / Import, Auto Import) для сборки в окне Gaea;
-  **Clear Import**; **Clear Cache** удаляет все файлы ноды из её Bridge Dir и опустевшую
-  папку; **Clear All** делает то же для всех папок мостов рядом (и для удалённых или
-  переименованных нод).
+  **Clear Unused** удаляет папки мостов, чьих нод больше нет в сцене; **Clear All**
+  удаляет все папки мостов (импорт сбрасывается). Обе показывают список и спрашивают;
+  удаляются только файлы, которые пишет мост.
 - **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **SuperColor** — *Use ... Template* открывает все параметры ноды Gaea
   из проекта; *Auto Build on Change* пересобирает после каждой правки (нода
   заблокирована до импорта). У SuperColor видна выбранная палитра (читается из

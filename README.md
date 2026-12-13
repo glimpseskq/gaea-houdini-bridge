@@ -81,9 +81,9 @@ Tabs (each has the same Build | Build Chain | Cancel row and Status):
 - **Bridge** — export and build resolution (**Apply to Chain** copies both to every
   bridge node above), mask input layer; *Gaea GUI Workflow*
   (Export / Open in Gaea / Import, Auto Import) for building in the Gaea window;
-  **Clear Import**; **Clear Cache** deletes every file the node wrote to its Bridge Dir
-  and the emptied folder; **Clear All** does it for every bridge folder next to it
-  (also those of deleted or renamed nodes).
+  **Clear Unused** deletes the bridge folders of nodes no longer in the scene;
+  **Clear All** deletes every bridge folder (imports are cleared). Both list the
+  folders and ask first; only files the bridge writes are deleted.
 - **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **SuperColor** — *Use ... Template* exposes all parameters of the
   project's Gaea node; *Auto Build on Change* rebuilds after every edit (the node is
   locked until the import). SuperColor shows the chosen palette (read from Gaea's

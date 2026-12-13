@@ -1601,7 +1601,7 @@ class InputReuseTests(unittest.TestCase):
 
 
 class ClearCacheTests(unittest.TestCase):
-    """Clear Cache: exactly the files the bridge wrote, nothing else."""
+    """Clear Unused / Clear All: exactly the files bridges wrote, nothing else."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -1643,7 +1643,7 @@ class ClearCacheTests(unittest.TestCase):
         keep = os.path.join(self.cfg.output_dir, "my_render.exr")
         _write(keep)
         self.assertEqual(ghb.cache_size(files), 10 * (len(files) - 1))
-        result = ghb.clear_cache_files(self.cfg)
+        result = ghb.clear_cache_folders([self.cfg.bridge_dir], self.tmp)
         self.assertEqual(len(result["removed"]), len(files))
         self.assertEqual(result["failed"], [])
         self.assertEqual(result["bytes"], 10 * (len(files) - 1))
@@ -1668,9 +1668,34 @@ class ClearCacheTests(unittest.TestCase):
 
     def test_clear_removes_the_emptied_folders(self):
         self._bridge_files()
-        result = ghb.clear_cache_files(self.cfg)
+        result = ghb.clear_cache_folders([self.cfg.bridge_dir], self.tmp)
         self.assertFalse(os.path.exists(self.cfg.bridge_dir))  # output/ and all
-        self.assertIn(self.cfg.bridge_dir, result["folders"])
+        self.assertEqual(result["folders"], 1)
+
+    def _layout(self):
+        """gh_bridge with a scene node's folder, a deleted node's and an empty
+        leftover; returns (root, live config, deleted node's folder)."""
+        root = os.path.join(self.tmp, "gh_bridge")
+        live = ghb.BridgeConfig(bridge_dir=os.path.join(root, "gaea_erosion2_bridge1"))
+        _write(live.input_path, b"x" * 10)
+        _write(live.manifest_path)
+        _write(os.path.join(live.output_dir, "output_height.exr"), b"x" * 10)
+        old = os.path.join(root, "gaea_thermal2_bridge1")
+        for name in ("input_height.exr", "gh_bridge_manifest.json", "output/output_wear.exr"):
+            _write(os.path.join(old, name))
+        os.makedirs(os.path.join(root, "gaea_erosion1_bridge1", "output"))
+        return root, live, old
+
+    def test_clear_unused_keeps_the_scene_nodes_folders(self):
+        root, live, old = self._layout()
+        unused = ghb.unused_cache_folders(root, [live.bridge_dir + os.sep])
+        self.assertEqual(sorted(os.path.basename(f) for f in unused),
+                         ["gaea_erosion1_bridge1", "gaea_thermal2_bridge1"])
+        ghb.clear_cache_folders(unused, root)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(os.path.join(root, "gaea_erosion1_bridge1")))
+        self.assertTrue(os.path.isfile(live.input_path))  # the scene node's cache stays
+        self.assertEqual(ghb.unused_cache_folders(root, [live.bridge_dir]), [])
 
     def test_clear_all_cleans_every_bridge_folder_and_nothing_else(self):
         root = os.path.join(self.tmp, "gh_bridge")
@@ -1697,7 +1722,7 @@ class ClearCacheTests(unittest.TestCase):
         self.assertEqual(sorted(os.path.basename(f) for f in folders),
                          ["gaea_erosion1_bridge1", "gaea_erosion2_bridge1",
                           "gaea_thermal2_bridge1"])
-        result = ghb.clear_all_cache_files(root)
+        result = ghb.clear_cache_folders(folders, root)
         self.assertEqual(result["folders"], 3)
         self.assertEqual(len(result["removed"]), 7)
         self.assertFalse(os.path.exists(old))
@@ -1706,11 +1731,12 @@ class ClearCacheTests(unittest.TestCase):
         self.assertFalse(os.path.exists(live.input_path))
         self.assertTrue(os.path.isfile(os.path.join(other, "output", "output_height.exr")))
         self.assertTrue(os.path.isdir(root))  # the root itself stays
-        self.assertEqual(ghb.clear_all_cache_files(root)["removed"], [])
+        self.assertEqual(ghb.clear_cache_folders(
+            ghb.bridge_cache_folders(root), root)["removed"], [])
 
     def test_empty_folder_and_sizes(self):
         self.assertEqual(ghb.cache_files(self.cfg), [])
-        self.assertEqual(ghb.clear_cache_files(self.cfg)["removed"], [])
+        self.assertEqual(ghb.clear_cache_folders([self.cfg.bridge_dir])["removed"], [])
         self.assertEqual(ghb.format_size(512), "512 bytes")
         self.assertEqual(ghb.format_size(3 * 1024 * 1024), "3.0 MB")
         self.assertEqual(ghb.format_size(5 * 1024 ** 3), "5.0 GB")
