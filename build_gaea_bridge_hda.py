@@ -57,36 +57,42 @@ ASSETS = {
     "Erosion": {"type_name": "gaea_erosion1_bridge", "label": "Gaea Erosion Bridge",
                 "node_name": None,  # Houdini already names them gaea_erosion1_bridge1
                 "profile": "erosion"},
-    # Color profile: the project writes one RGB map (output_supercolor), shown as
+    # Color profile: the project writes one RGB map (output_colorize), shown as
     # a texture on a polygon mesh and as color_r/g/b layers; the height is the
-    # input's.
-    "SuperColor": {"type_name": "gaea_supercolor_bridge",
-                   "label": "Gaea SuperColor Bridge", "node_name": None,
-                   "profile": "color"},
+    # input's. Gaea 3's Colorize replaced SuperColor: the type name stays
+    # "gaea_supercolor_bridge" so nodes in saved scenes keep their definition.
+    # Only the height goes to Gaea (no mask input).
+    "Colorize": {"type_name": "gaea_supercolor_bridge",
+                 "label": "Gaea Colorize Bridge", "node_name": "gaea_colorize_bridge",
+                 "profile": "color", "mask_input": False},
     # Talus erosion: same as the erosion bridges, but only Wear and Deposits
-    # (no Flow), so three outputs: Terrain, Wear, Deposits; no Tint tab.
+    # (no Flow), so three outputs: Terrain, Wear, Deposits.
     "Thermal2": {"type_name": "gaea_thermal2_bridge", "label": "Gaea Thermal2 Bridge",
-                 "node_name": None, "profile": "erosion", "tint": False},
-    # Gaea's one-node erosion preset: Erosion2's outputs and Tint, seven
-    # Low..Ultra controls.
+                 "node_name": None, "profile": "erosion"},
+    # Gaea's one-node erosion preset: Erosion2's outputs, seven Low..Ultra
+    # controls.
     "Wizard2": {"type_name": "gaea_wizard2_bridge", "label": "Gaea Wizard2 Bridge",
                 "node_name": None, "profile": "erosion"},
     # Surface category: Craggy blended back by a Combine (its Mask = the bridge's
     # mask input). One tab with both nodes' values; one output, the height.
     "Craggy": {"type_name": "gaea_craggy_bridge", "label": "Gaea Craggy Bridge",
-               "node_name": None, "profile": "erosion", "tint": False},
+               "node_name": None, "profile": "erosion"},
+    # Gaea 3 sand dunes: Terrain, Wear and Sand outputs; Mask port = the mask.
+    "Dunes": {"type_name": "gaea_dunes_bridge", "label": "Gaea Dunes Bridge",
+              "node_name": None, "profile": "erosion"},
 }
 ASSET_TYPE_NAME = ASSETS["Erosion2"]["type_name"]
 ASSET_LABEL = ASSETS["Erosion2"]["label"]
 NODE_NAME = ASSETS["Erosion2"]["node_name"]
 
-MASK_LAYERS = ("flow", "wear", "sediment")  # every mask any erosion bridge can have
+MASK_LAYERS = ("flow", "wear", "sediment", "sand")  # every mask any bridge can have
 
 # Gaea's name of each mask output and what it shows, for labels and help.
 MASK_INFO = {
     "flow": ("Flow", "Flow", "Where water runs: thin channel networks."),
     "wear": ("Wear", "Wear", "Where material was eroded away."),
     "sediment": ("Sediment", "Deposits", "Where eroded material was deposited."),
+    "sand": ("Sand", "Sand", "Where the dunes' sand lies."),
 }
 
 # The node tab is called "Erosion" on the two hydraulic erosion bridges (their
@@ -95,10 +101,11 @@ EROSION_TAB_KINDS = ("Erosion2", "Erosion")
 
 
 def _has_tint(node_kind):
-    """Erosion-profile bridges have the Tint tab (Build / Show Tint) unless
-    their ASSETS entry says "tint": False (Thermal2)."""
+    """The Tint tab (Build / Show Tint) only on bridges whose ASSETS entry says
+    "tint": True; none does since Gaea 3 (Colorize replaced Tint, the projects
+    have no tint chain). A tint chain left in a project is never built."""
     info = ASSETS[node_kind]
-    return info["profile"] == "erosion" and info.get("tint", True)
+    return info["profile"] == "erosion" and info.get("tint", False)
 
 
 def _mask_layers(node_kind):
@@ -108,7 +115,7 @@ def _mask_layers(node_kind):
 
 # Nodes whose outputs are labelled with Gaea's own port names (Thermal2:
 # "Deposits"); the older bridges keep their labels (Sediment).
-GAEA_LABEL_KINDS = ("Thermal2", "Wizard2")
+GAEA_LABEL_KINDS = ("Thermal2", "Wizard2", "Dunes")
 
 
 def _mask_label(node_kind, layer):
@@ -117,8 +124,15 @@ def _mask_label(node_kind, layer):
     return gaea_port if node_kind in GAEA_LABEL_KINDS else label
 
 
+def _has_mask_input(node_kind):
+    """Whether the bridge node has the mask input (input 2); not Colorize."""
+    return ASSETS[node_kind].get("mask_input", True)
+
+
 def _input_labels(node_kind, color):
     """The bridge node's input labels: terrain, main mask, extra masks."""
+    if not _has_mask_input(node_kind):
+        return ("HeightField",)
     labels = ["HeightField", "Texture mask (optional)" if color else (
         "Area Mask (optional)" if node_kind == "Thermal2" else "Mask (optional)")]
     labels += ["{} mask (optional)".format(spec[4])
@@ -165,16 +179,26 @@ except Exception as error:
 
 # New nodes are named gaea_erosion2_bridge1, 2, ... (Houdini names them after the
 # type, gaea_erosion_bridge1); renamed nodes are left alone.
-ON_CREATED_SCRIPT = r"""
+# New nodes of an asset whose type name differs from its kind ("node_name" in
+# ASSETS) are renamed after the kind: the node name is also its Bridge Dir
+# folder (gaea_colorize_bridge1, not gaea_supercolor_bridge1).
+ON_CREATED_TEMPLATE = r"""
 import re
 node = kwargs['node']
-match = re.match(r'^gaea_erosion_bridge(\d*)$', node.name())
+match = re.match(r'^%s(\d*)$', node.name())
 if match:
     try:
         node.setName('%s' + (match.group(1) or '1'), unique_name=True)
     except Exception:
         pass
-""".strip() % NODE_NAME
+""".strip()
+
+
+def _on_created_script(asset_info):
+    return ON_CREATED_TEMPLATE % (asset_info["type_name"], asset_info["node_name"])
+
+
+ON_CREATED_SCRIPT = _on_created_script(ASSETS["Erosion2"])
 
 ON_DELETED_SCRIPT = r"""
 try:
@@ -224,9 +248,9 @@ import houdini_gaea_bridge as ghb
 ghb.on_erosion_parm_changed(kwargs['node'])
 """.strip()
 
-SUPERCOLOR_CHANGED_CALLBACK = r"""
+COLORIZE_CHANGED_CALLBACK = r"""
 import houdini_gaea_bridge as ghb
-ghb.on_supercolor_parm_changed(kwargs['node'])
+ghb.on_colorize_parm_changed(kwargs['node'])
 """.strip()
 
 PALETTE_PREVIEW_CALLBACK = r"""
@@ -518,7 +542,7 @@ def _build_network(subnet, layers=MASK_LAYERS, tint=True):
 # Color profile: the imported map's channels as HeightField layers (output 2).
 COLOR_CHANNEL_LAYERS = (("red", "color_r"), ("green", "color_g"), ("blue", "color_b"))
 COLOR_LAYER_NAMES = " ".join(layer for _, layer in COLOR_CHANNEL_LAYERS)
-COLOR_FILE_PARM = ghb.COLOR_LAYERS[0]  # "supercolor": hidden _supercolor_file
+COLOR_FILE_PARM = ghb.COLOR_LAYERS[0]  # "colorize": hidden _colorize_file
 COLOR_IMPORTED_EXPR = 'ch("../_imported") && strlen(chs("../_{}_file")) > 0'.format(
     COLOR_FILE_PARM)
 
@@ -652,8 +676,67 @@ def _mask_folder(layer, label, help_text):
 
 
 def _enum_label(token):
-    """"ErosionStrength" -> "Erosion Strength"."""
-    return "".join(" " + c if c.isupper() and i else c for i, c in enumerate(token))
+    """"ErosionStrength" -> "Erosion Strength"; capitals in a row stay
+    together ("CLUT", "SatMaps" -> "Sat Maps"); "Natural2" -> "Natural 2"."""
+    return "".join(" " + c if i and ((c.isupper() and token[i - 1].islower())
+                                     or (c.isdigit() and token[i - 1].isalpha())) else c
+                   for i, c in enumerate(token))
+
+
+# Layout of a kind's parameters, after Gaea's own panel: enums shown as a row
+# of buttons, enums without a label (Gaea's HorizontalListNoLabel), values that
+# share a line with the next one, and values Gaea shows only in some modes.
+PANEL_STRIPS = {"Colorize": ("Mode", "TextureSource", "Style", "Mask", "Enhance"),
+                "Dunes": ("SandInMode",)}
+PANEL_NO_LABEL = {"Colorize": ("Mode", "Style")}
+PANEL_JOIN_NEXT = {"Colorize": ("Bias", "Scale", "Offset", "HeightRange", "SlopeRange",
+                                "WarpSize", "Influence")}
+# Button strips hold the item's index, not its token: conditions compare indices.
+def _item(values, token):
+    return values.index(token)
+
+
+_COLORIZE_MODE = ghb.COLORIZE_MODES
+_QUICK_MASK_ONLY = "{{ ero_Mask != {} }}".format(_item(ghb.COLORIZE_MASKS, "Quick"))
+_PALETTE_MODES_ONLY = "{{ ero_Mode != {} ero_Mode != {} }}".format(
+    _item(_COLORIZE_MODE, "CLUT"), _item(_COLORIZE_MODE, "SatMaps"))
+# Gaea's Colorize.UpdateUI: these three show in the palette modes with a
+# Natural style only (Style != Default).
+_NATURAL_STYLE_ONLY = "{{ ero_Style == {} }} {}".format(
+    _item(ghb.COLORIZE_STYLES, "Default"), _PALETTE_MODES_ONLY)
+PANEL_HIDE_WHEN = {"Colorize": {
+    "Scale": _NATURAL_STYLE_ONLY, "Offset": _NATURAL_STYLE_ONLY,
+    "Chaos": _NATURAL_STYLE_ONLY,
+    "Swatch": "{{ ero_Mode != {} }}".format(_item(_COLORIZE_MODE, "Flat")),
+    "CLUT": _PALETTE_MODES_ONLY,
+    "HeightRange": _QUICK_MASK_ONLY, "HeightFalloff": _QUICK_MASK_ONLY,
+    "SlopeRange": _QUICK_MASK_ONLY, "SlopeFalloff": _QUICK_MASK_ONLY,
+    "WarpSize": _QUICK_MASK_ONLY, "WarpStrength": _QUICK_MASK_ONLY,
+}}
+
+
+# Values Gaea greys out because the bridge leaves the port they act on empty.
+PANEL_DISABLED = {"Dunes": {
+    "Emission": "Works only with the Dunes Emitter port connected in the project "
+                "(the bridge leaves it empty).",
+    "Removal": "Works only with the Dunes Removal port connected in the project "
+               "(the bridge leaves it empty).",
+}}
+
+
+def _apply_panel_layout(node_kind, name, template):
+    note = PANEL_DISABLED.get(node_kind, {}).get(name)
+    if note:
+        template.setConditional(hou.parmCondType.DisableWhen, "{ 1 == 1 }")
+        template.setHelp((template.help() + " " + note).strip())
+    if name in PANEL_NO_LABEL.get(node_kind, ()):
+        template.hideLabel(True)
+    if name in PANEL_JOIN_NEXT.get(node_kind, ()):
+        template.setJoinWithNext(True)
+    hide = PANEL_HIDE_WHEN.get(node_kind, {}).get(name)
+    if hide:
+        template.setConditional(hou.parmCondType.HideWhen, hide)
+    return template
 
 
 def _erosion_parm(node_kind, name, label, kind, default, low, high):
@@ -663,9 +746,9 @@ def _erosion_parm(node_kind, name, label, kind, default, low, high):
         if name.startswith(prefix):  # Combine_Ratio: Combine's 'Ratio'
             gaea_node, gaea_name = companion, name[len(prefix):]
     help_text = "Gaea {} '{}' (default {}).".format(gaea_node, gaea_name, default)
-    # Every value triggers Auto Build on Change (if it's on); SuperColor's also
+    # Every value triggers Auto Build on Change (if it's on); Colorize's also
     # refresh the palette preview.
-    callback = dict(script_callback=(SUPERCOLOR_CHANGED_CALLBACK if node_kind == "SuperColor"
+    callback = dict(script_callback=(COLORIZE_CHANGED_CALLBACK if node_kind == "Colorize"
                                      else EROSION_CHANGED_CALLBACK),
                     script_callback_language=hou.scriptLanguage.Python)
     if kind == "float2":
@@ -673,10 +756,24 @@ def _erosion_parm(node_kind, name, label, kind, default, low, high):
             parm_name, label, 2, default_value=tuple(float(v) for v in default),
             min=low, max=high, min_is_strict=True, max_is_strict=True,
             naming_scheme=hou.parmNamingScheme.MinMax, help=help_text, **callback)
+    if kind == "color":
+        return hou.FloatParmTemplate(
+            parm_name, label, 3, default_value=tuple(float(v) for v in default),
+            min=0.0, max=1.0, look=hou.parmLook.ColorSquare,
+            naming_scheme=hou.parmNamingScheme.RGBA, help=help_text, **callback)
+    if kind == "choice":
+        # Text with the values seen so far as a menu; empty = the project's own.
+        menu = dict(menu_items=tuple(low), menu_labels=tuple(_enum_label(v) for v in low),
+                    menu_type=hou.menuType.StringReplace) if low else {}
+        return hou.StringParmTemplate(
+            parm_name, label, 1, default_value=(str(default),),
+            help=help_text + " Empty: the value saved in the project.", **menu,
+            **callback)
     if kind == "enum":
         return hou.MenuParmTemplate(
             parm_name, label, tuple(low), menu_labels=tuple(_enum_label(v) for v in low),
-            default_value=list(low).index(default), help=help_text, **callback)
+            default_value=list(low).index(default), help=help_text,
+            is_button_strip=name in PANEL_STRIPS.get(node_kind, ()), **callback)
     if kind == "bool":
         return hou.ToggleParmTemplate(parm_name, label, default_value=bool(default),
                                       help=help_text, **callback)
@@ -739,7 +836,7 @@ def _status_parm(name):
 
 def _erosion_tab(node_kind):
     """Parameters of the project's Gaea node (``node_kind``: "Erosion2",
-    "Erosion", "SuperColor" or "Thermal2"), shown in template mode. The
+    "Erosion", "Colorize", "Thermal2" ...), shown in template mode. The
     parameter names stay the erosion ones (use_template, ero_*) for every kind."""
     title = "Erosion" if node_kind in EROSION_TAB_KINDS else node_kind
     tab = hou.FolderParmTemplate("erosion_tab", title, folder_type=hou.folderType.Tabs)
@@ -788,7 +885,8 @@ def _erosion_tab(node_kind):
                 folder_type=hou.folderType.Collapsible)
             folder.setConditional(hou.parmCondType.HideWhen, hidden)
             folders[group] = folder
-        template = _erosion_parm(node_kind, name, label, kind, default, low, high)
+        template = _apply_panel_layout(
+            node_kind, name, _erosion_parm(node_kind, name, label, kind, default, low, high))
         # Gaea's own greying-out of dependent values.
         if group == "Orographic Influence" and name != "Enable":  # Erosion2
             off = "{ ero_Enable == 0 }"
@@ -799,28 +897,32 @@ def _erosion_tab(node_kind):
             template.setConditional(hou.parmCondType.DisableWhen,
                                     "{ ero_AreaEffect == None }")
         folder.addParmTemplate(template)
-        if node_kind == "SuperColor" and name == "LibraryItem":
-            folder.addParmTemplate(_button(
+        if node_kind == "Colorize" and name == "CLUT":
+            # The gradient list of Gaea's panel: a picker window, the chosen
+            # palette as a ramp; shown where Palette Id is (CLUT / Sat Maps).
+            shown_with = PANEL_HIDE_WHEN["Colorize"]["CLUT"]
+            choose = _button(
                 "choose_palette", "Choose Palette...", CHOOSE_PALETTE_CALLBACK,
-                "Open a window with every palette of the Library as a thumbnail; "
-                "a click sets Library + Palette here (Auto Build on Change applies)."))
-            # The palette behind Library + Palette, read from Gaea's .clut files.
+                "Open a window with every palette of Gaea's library as a thumbnail "
+                "(filter by kind, search by number); a click sets Palette Id here "
+                "(Auto Build on Change applies).")
+            choose.setJoinWithNext(True)
+            refresh = _button(
+                "refresh_palette", "Refresh Preview", PALETTE_PREVIEW_CALLBACK,
+                "Re-read the palette (after setting Gaea Exe).")
             preview = hou.RampParmTemplate(
                 ghb.PALETTE_PREVIEW_PARM, "Palette Preview", hou.rampParmType.Color,
                 default_value=2, color_type=hou.colorType.RGB,
-                help="The chosen Gaea palette (Library + Palette, Reverse), read "
-                     "from Gaea's Resources/Color/<Library>.clut next to Gaea Exe. "
-                     "Preview only: edits here change nothing; Gaea applies Range "
-                     "and Bias on top.")
+                help="The chosen palette (Palette Id, Reverse), read from Gaea's "
+                     "Resources/Color/Gradients.json next to Gaea Exe. Preview only: "
+                     "edits here change nothing; Gaea applies Range and Bias on top.")
             preview.setConditional(hou.parmCondType.DisableWhen, "{ 1 == 1 }")
-            folder.addParmTemplate(preview)
             info = hou.StringParmTemplate(ghb.PALETTE_INFO_PARM, "Palette Info", 1,
                                           default_value=("",))
             info.setConditional(hou.parmCondType.DisableWhen, "{ 1 == 1 }")
-            folder.addParmTemplate(info)
-            folder.addParmTemplate(_button(
-                "refresh_palette", "Refresh Palette Preview", PALETTE_PREVIEW_CALLBACK,
-                "Re-read the palette (after setting Gaea Exe)."))
+            for extra in (choose, refresh, preview, info):
+                extra.setConditional(hou.parmCondType.HideWhen, shown_with)
+                folder.addParmTemplate(extra)
     for folder in folders.values():
         tab.addParmTemplate(folder)
     return tab
@@ -926,7 +1028,8 @@ def _build_parm_template_group(node_kind="Erosion2"):
              "works as a mask), else the only volume. Plain geometry (no volumes) "
              "becomes a mask with Mask by Object. Without a second input the mask "
              "is white everywhere.")
-    bridge.addParmTemplate(mask_layer)
+    if _has_mask_input(node_kind):
+        bridge.addParmTemplate(mask_layer)
 
     # Building in the Gaea window instead of Swarm: rarely needed, folded away.
     gui = hou.FolderParmTemplate("gui_workflow", "Gaea GUI Workflow",
@@ -1165,7 +1268,8 @@ def build(install_dir=None, node_kind="Erosion2"):
             min_num_inputs=1,
             # 1: terrain, 2: optional mask, 3+: the kind's extra masks (Thermal2:
             # Sediment Removal)
-            max_num_inputs=2 + len(ghb.extra_mask_inputs(node_kind)),
+            max_num_inputs=(2 if _has_mask_input(node_kind) else 1)
+            + len(ghb.extra_mask_inputs(node_kind)),
             ignore_external_references=True,
         )
 
@@ -1181,7 +1285,7 @@ def build(install_dir=None, node_kind="Erosion2"):
         _set_io_labels(definition, inputs=inputs, outputs=outputs)
         scripts = [("OnLoaded", ON_LOADED_SCRIPT), ("OnDeleted", ON_DELETED_SCRIPT)]
         if asset_info["node_name"]:
-            scripts.insert(0, ("OnCreated", ON_CREATED_SCRIPT))
+            scripts.insert(0, ("OnCreated", _on_created_script(asset_info)))
         for section, script in scripts:
             definition.addSection(section, script)
             definition.setExtraFileOption(section + "/IsPython", True)
@@ -1202,7 +1306,7 @@ def build(install_dir=None, node_kind="Erosion2"):
 
 
 def build_all(install_dir=None):
-    """Install every bridge: Gaea Erosion2, Erosion, SuperColor, Thermal2,
+    """Install every bridge: Gaea Erosion2, Erosion, Colorize, Thermal2,
     Wizard2 and Craggy Bridge."""
     return [build(install_dir, node_kind) for node_kind in ASSETS]
 

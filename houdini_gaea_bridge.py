@@ -65,25 +65,29 @@ DEFAULT_OUTPUT_MAPS = {
 # on the terrain on request (Tint tab), never imported as a layer.
 DEFAULT_TINT_OUTPUT = "output_tint_combine.exr"
 
-# Color bridges (Gaea SuperColor Bridge): the project writes one RGB map instead
-# of height + masks. It is shown as a texture on a polygon mesh and split into
-# color_r / color_g / color_b HeightField layers; never a height.
-COLOR_OUTPUT_MAPS = {"supercolor": "output_supercolor.exr"}
+# Color bridges (Gaea Colorize Bridge): the project writes one RGB map instead
+# of height + masks, from its Export node output_colorize. It is shown as a
+# texture on a polygon mesh and split into color_r / color_g / color_b
+# HeightField layers; never a height.
+COLOR_OUTPUT_MAPS = {"colorize": "output_colorize.exr"}
 COLOR_LAYERS = tuple(COLOR_OUTPUT_MAPS)
 # Thermal2 (talus erosion) has no Flow: Out, Wear and Deposits only.
 THERMAL_OUTPUT_MAPS = {layer: DEFAULT_OUTPUT_MAPS[layer]
                        for layer in ("height", "wear", "sediment")}
+# Dunes (Gaea 3): Out, Wear and Sand (the sand layer, its own mask).
+DUNES_OUTPUT_MAPS = {"height": DEFAULT_OUTPUT_MAPS["height"],
+                     "wear": DEFAULT_OUTPUT_MAPS["wear"], "sand": "output_sand.exr"}
 # Surface nodes (Craggy ...) change the height only: one output, no masks.
 HEIGHT_ONLY_OUTPUT_MAPS = {"height": DEFAULT_OUTPUT_MAPS["height"]}
 # Node kind -> the Export nodes its bridge expects (other kinds: DEFAULT_OUTPUT_MAPS).
-KIND_OUTPUT_MAPS = {"SuperColor": COLOR_OUTPUT_MAPS, "Thermal2": THERMAL_OUTPUT_MAPS,
-                    "Craggy": HEIGHT_ONLY_OUTPUT_MAPS}
+KIND_OUTPUT_MAPS = {"Colorize": COLOR_OUTPUT_MAPS, "Dunes": DUNES_OUTPUT_MAPS,
+                    "Thermal2": THERMAL_OUTPUT_MAPS, "Craggy": HEIGHT_ONLY_OUTPUT_MAPS}
 
 # Mask layers (everything but height) are normalized to 0..1 on import, and one of
 # them can be copied into the "mask" layer, which Houdini draws in the viewport and
 # which HeightField nodes use by default.
 DEFAULT_MASK_LAYER = "flow"
-MASK_LAYERS = ("flow", "wear", "sediment")
+MASK_LAYERS = ("flow", "wear", "sediment", "sand")
 
 # Gaea terrain definition (Project > Terrain Definition). Gaea maps a 0..1 height
 # value to 0..Height metres over a Width-metre wide terrain. Used when the size can't
@@ -192,7 +196,7 @@ class BridgeConfig:
     @property
     def primary_output(self):
         """The one Export the project must have: "height", or the first map of
-        a color bridge ("supercolor")."""
+        a color bridge ("colorize")."""
         return primary_output(self.output_maps)
 
     # -- serialization ----------------------------------------------------- #
@@ -620,7 +624,7 @@ def remove_empty_bridge_dirs(bridge_dir, output_subdir=DEFAULT_OUTPUT_SUBDIR,
 
 # Every output any bridge kind writes, and its extra mask inputs: what a folder
 # left behind by any bridge node (also a deleted or renamed one) can hold.
-ALL_OUTPUT_MAPS = dict(DEFAULT_OUTPUT_MAPS, **COLOR_OUTPUT_MAPS)
+ALL_OUTPUT_MAPS = dict(DEFAULT_OUTPUT_MAPS, **COLOR_OUTPUT_MAPS, **DUNES_OUTPUT_MAPS)
 # Files only a bridge writes: a folder holding none of them is not a bridge's.
 BRIDGE_MARKER_FILES = (DEFAULT_INPUT_NAME, MANIFEST_NAME, "gaea_template_build.terrain")
 
@@ -772,11 +776,63 @@ def _same_path(a, b):
     return bool(a) and bool(b) and norm(a) == norm(b)
 
 
+# Gaea 3 renamed some node classes (its migration report: File -> Import,
+# Thermal2 -> Thermal, Wizard2 -> Wizard). The bridge keeps the Gaea 2 kind
+# names and matches either class, so projects of both versions work.
+GAEA_NODE_CLASSES = {
+    "File": ("File", "Import"),
+    "Thermal2": ("Thermal2", "Thermal"),
+    "Wizard2": ("Wizard2", "Wizard"),
+}
+# The path property of the input node: Gaea 3 Import "Filename", Gaea 2 File
+# "FileName".
+FILE_PATH_KEYS = ("Filename", "FileName")
+
+
+def gaea_node_class(node):
+    """Class name of a Gaea node dict: "Erosion2" for "QuadSpinner.Gaea.Nodes.
+    Erosion2, Gaea.Nodes", "Colorize" for "...Nodes.Nodes.V3.Colorize, ..."."""
+    node_type = str(node.get("$type", "")).split(",")[0].strip()
+    return node_type.rsplit(".", 1)[-1] if ".Nodes." in node_type else ""
+
+
+def node_file_path(node):
+    """The file an input node (Gaea 2 File / Gaea 3 Import) loads, or ""."""
+    for key in FILE_PATH_KEYS:
+        if node.get(key):
+            return str(node[key])
+    return ""
+
+
+def set_node_file_path(node, path):
+    """Point an input node at ``path``, under the property its Gaea version
+    reads (Import: "Filename", File: "FileName")."""
+    key = "Filename" if gaea_node_class(node) == "Import" else "FileName"
+    for other in FILE_PATH_KEYS:
+        if other != key:
+            node.pop(other, None)
+    node[key] = path
+
+
+def project_gaea_major(data):
+    """Major Gaea version that last saved a parsed .terrain (Metadata
+    ModifiedVersion, else Version): 2 when unknown."""
+    meta = data.get("Metadata") if isinstance(data, dict) else None
+    if isinstance(meta, dict):
+        for key in ("ModifiedVersion", "Version"):
+            try:
+                return int(str(meta.get(key, "")).split(".")[0])
+            except ValueError:
+                continue
+    return 2
+
+
 def _collect_nodes(data, kind, found):
-    """All Gaea node dicts of ``kind`` ("File", "Export") in a .terrain structure."""
+    """All Gaea node dicts of ``kind`` ("File", "Export") in a .terrain structure;
+    Gaea 3's renamed classes count as their Gaea 2 kind (GAEA_NODE_CLASSES)."""
+    classes = GAEA_NODE_CLASSES.get(kind, (kind,))
     if isinstance(data, dict):
-        node_type = str(data.get("$type", ""))
-        if ".Nodes.{},".format(kind) in node_type:
+        if gaea_node_class(data) in classes:
             found.append(data)
         for value in data.values():
             _collect_nodes(value, kind, found)
@@ -786,7 +842,7 @@ def _collect_nodes(data, kind, found):
     return found
 
 
-# Erosion2 / Erosion "Mask", SuperColor "Texture", Thermal2 "AreaMask": the main
+# Erosion2 / Erosion "Mask", Colorize "Texture", Thermal2 "AreaMask": the main
 # mask, from the bridge node's second input.
 MASK_PORT_NAMES = ("mask", "texture", "areamask")
 
@@ -809,7 +865,7 @@ def extra_mask_inputs(kind):
 
 def mask_file_nodes(data, ports=MASK_PORT_NAMES):
     """File nodes of a .terrain that feed one of ``ports``; by default the main
-    mask's: "Mask" (Erosion2's), "Texture" (SuperColor's) or "AreaMask"
+    mask's: "Mask" (Erosion2's), "Texture" (Colorize's) or "AreaMask"
     (Thermal2's). They read the bridge's mask input."""
     sources = set()
     ports = tuple(port.casefold() for port in ports)
@@ -841,7 +897,7 @@ def input_file_nodes(data, config):
         return files
     wanted = config.input_name.strip().casefold()
     return [node for node in files if os.path.basename(
-        str(node.get("FileName", "")).replace("\\", "/")).strip().casefold() == wanted]
+        node_file_path(node).replace("\\", "/")).strip().casefold() == wanted]
 
 
 def choose_mask_layer(ranges, preferred="auto"):
@@ -893,6 +949,16 @@ def _bridge_export_name(config, export):
     return None
 
 
+def _export_formats(export):
+    """The formats an Export node declares: its "Format" (Gaea 2 default EXR)
+    and, in Gaea 3, its SaveDefinition's "Format" when it has one."""
+    formats = [str(export.get("Format", "EXR"))]
+    save = export.get("SaveDefinition")
+    if isinstance(save, dict) and "Format" in save:
+        formats.append(str(save["Format"]))
+    return formats
+
+
 def _mask_port_targets(config):
     """[(ports, file the bridge writes, label)] for the main mask and the node
     kind's extra mask inputs."""
@@ -928,25 +994,25 @@ def check_project_paths(config, fix_mask_paths=False):
     if not fix_mask_paths:  # template builds point them to the mask automatically
         for ports, path, what in _mask_port_targets(config):
             for node in mask_file_nodes(data, ports):
-                if not _same_path(node.get("FileName", ""), path):
+                if not _same_path(node_file_path(node), path):
                     problems.append(
-                        "The File node {!r} feeding the {} port should load {} (loads "
-                        "{!r}); or turn on Use Erosion Template, which sets it.".format(
-                            node.get("Name"), what, path, node.get("FileName", "")))
+                        "The File/Import node {!r} feeding the {} port should load {} "
+                        "(loads {!r}); or turn on Use Erosion Template, which sets "
+                        "it.".format(node.get("Name"), what, path, node_file_path(node)))
     file_nodes = [node for node in _collect_nodes(data, "File", [])
                   if node not in masks]
     if fix_mask_paths:  # build copies point the input File node to the input
         if not input_file_nodes(data, config):
             problems.append(
-                "No File node for the input terrain: the project needs one File "
-                "node (besides the mask's) or one loading a file named {} (found: "
+                "No File/Import node for the input terrain: the project needs one "
+                "(besides the mask's) or one loading a file named {} (found: "
                 "{}).".format(config.input_name, ", ".join(
-                    repr(node.get("FileName", "")) for node in file_nodes) or "none"))
-    elif not any(_same_path(node.get("FileName", ""), config.input_path)
+                    repr(node_file_path(node)) for node in file_nodes) or "none"))
+    elif not any(_same_path(node_file_path(node), config.input_path)
                  for node in file_nodes):
-        problems.append("No File node in the project loads {} (found: {}).".format(
-            config.input_path,
-            ", ".join(repr(node.get("FileName", "")) for node in file_nodes) or "none"))
+        problems.append("No File/Import node in the project loads {} (found: "
+                        "{}).".format(config.input_path, ", ".join(
+                            repr(node_file_path(node)) for node in file_nodes) or "none"))
 
     exports = _collect_nodes(data, "Export", [])
     matched = set()
@@ -962,9 +1028,10 @@ def check_project_paths(config, fix_mask_paths=False):
                 node.get("OutputPath", ""), config.output_dir):
             problems.append("Export node {!r} should use Location 'Custom' with "
                             "Output Path {}.".format(name, config.output_dir))
-        if node.get("Format", "EXR") != "EXR":
+        formats = _export_formats(node)
+        if any(value != "EXR" for value in formats):
             problems.append("Export node {!r} should use Format EXR (is {}).".format(
-                name, node.get("Format")))
+                name, ", ".join(formats)))
     primary = config.primary_output
     if primary not in matched:
         problems.append("No Export node named {!r} in the project.".format(
@@ -1144,29 +1211,6 @@ WIZARD2_PARAMS = (
     ("Seed", "Seed", "Erosion", "int", 0, 0, 65535),
 )
 
-# SuperColor (QuadSpinner.Gaea.Nodes.SuperColor, Gaea 2.3): a color map from a
-# palette of Gaea's CLUT library. Range is a Float2 ("float2": default (x, y),
-# min, max per component; stored as {"X": .., "Y": ..}). The palette itself is
-# only an index into Gaea's Resources/Color/<Library>.clut (see read_clut).
-# Randomize (a button) and Data (not saved) are skipped.
-SUPERCOLOR_TEXTURE = ("None", "Texture", "Peaks", "Flow")
-SUPERCOLOR_LIBRARY = ("New", "Rock", "Sand", "Green", "Blue", "Color")
-SUPERCOLOR_PROCESS = ("Basic", "Erosion", "Third")
-SUPERCOLOR_AMOUNT = ("Low", "Med", "High", "Ultra")
-SUPERCOLOR_PARAMS = (
-    ("Texture", "Texture", "Texture", "enum", "Peaks", SUPERCOLOR_TEXTURE, None),
-    ("Strength", "Strength", "Texture", "float", 0.5, 0.0, 1.0),
-    ("Warp", "Warp", "Texture", "float", 0.0, 0.0, 1.0),
-    ("Seed", "Seed", "Texture", "int", 0, 0, 65535),
-    ("Library", "Library", "Color", "enum", "Rock", SUPERCOLOR_LIBRARY, None),
-    ("LibraryItem", "Palette", "Color", "int", 0, 0, 999),
-    ("Range", "Range", "Color", "float2", (0.0, 1.0), 0.0, 1.0),
-    ("Bias", "Bias", "Color", "float", 0.0, -1.0, 1.0),
-    ("Reverse", "Reverse", "Color", "bool", False, 0, 1),
-    ("Process", "Process", "Process", "enum", "Erosion", SUPERCOLOR_PROCESS, None),
-    ("Amount", "Amount", "Process", "enum", "Low", SUPERCOLOR_AMOUNT, None),
-)
-
 # Craggy (QuadSpinner.Gaea.Nodes.Craggy, Gaea 2.3, Surface category): rocky
 # surface detail, ports In / Out only. Its bridge project blends it back with
 # a Combine whose Mask port takes the bridge's mask (see COMPANION_NODES).
@@ -1194,6 +1238,76 @@ COMBINE_PARAMS = (
     ("Enhance", "Enhance", "Combine", "enum", "None",
      ("None", "Autolevel", "Equalize"), None),
 )
+
+# Colorize (QuadSpinner.Gaea.Nodes.Nodes.V3.Colorize, Gaea 3.0): replaces
+# SuperColor, Tint, CLUTer, SatMap ... Read from Gaea.Nodes.dll: names, types,
+# groups, ranges and the defaults of its Parameter attributes. The bridge
+# passes it only the height (port In; Texture, Height and Custom are left to
+# the project). Left to the project: GradientData (the gradient editor's stops),
+# Start / End (no default declared), LibraryItem (not a parameter),
+# MaskModification (the Quick mask editor's state), Capture (a command).
+# Defaults as Gaea 3.0 shows a new node (its panel, checked against a saved
+# project): Mode Sat Maps, Height 0..1, Slope 0..90 (the attributes declare
+# 0.45..0.65 and 0..30, the constructor wins); Swatch mid grey; Seed is random
+# per node in Gaea. CLUT is the id (GUID) of the chosen SatMap / CLUT; "" = the
+# project's (a "choice": never written when empty).
+COLORIZE_MODES = ("Flat", "Gradient", "CLUT", "SatMaps")
+COLORIZE_TEXTURE_SOURCES = ("A", "B", "C")
+COLORIZE_STYLES = ("Default", "Natural", "Natural2", "Natural3")
+COLORIZE_MASKS = ("None", "Quick", "Custom")
+COLORIZE_ENHANCE = ("None", "Autolevel", "Equalize")
+COLORIZE_PARAMS = (
+    ("Mode", "Mode", "Color Production", "enum", "SatMaps", COLORIZE_MODES, None),
+    ("Swatch", "Swatch", "Color Production", "color", (0.5, 0.5, 0.5), 0.0, 1.0),
+    ("CLUT", "Palette Id", "Color Production", "choice", "", (), None),
+    ("Range", "Range", "Color Production", "float2", (0.0, 1.0), 0.0, 1.0),
+    ("Bias", "Bias", "Color Production", "float", 0.0, -1.0, 1.0),
+    ("Reverse", "Reverse", "Color Production", "bool", False, 0, 1),
+    ("Seed", "Seed", "Color Production", "int", 0, 0, 65535),
+    ("TextureSource", "Texture Source", "Color Production", "enum", "A",
+     COLORIZE_TEXTURE_SOURCES, None),
+    ("Style", "Style", "Color Production", "enum", "Default", COLORIZE_STYLES, None),
+    ("Scale", "Scale", "Color Production", "float", 0.5, 0.0, 1.0),
+    ("Offset", "Offset", "Color Production", "float", 0.5, 0.0, 1.0),
+    ("Chaos", "Chaos", "Color Production", "float", 0.5, 0.0, 1.0),
+    ("Extra", "Extra", "Color Production", "bool", False, 0, 1),
+    ("Mask", "Mask", "Blend with Previous", "enum", "Quick", COLORIZE_MASKS, None),
+    ("Influence", "Influence", "Blend with Previous", "float", 1.0, 0.0, 1.0),
+    ("Blend", "Blend", "Blend with Previous", "enum", "Blend", COMBINE_MODES, None),
+    ("HeightRange", "Height", "Blend with Previous", "float2", (0.0, 1.0), 0.0, 1.0),
+    ("HeightFalloff", "Falloff", "Blend with Previous", "float", 0.15,
+     0.0001, 1.0),
+    ("SlopeRange", "Slope", "Blend with Previous", "float2", (0.0, 90.0), 0.0, 90.0),
+    ("SlopeFalloff", "Falloff", "Blend with Previous", "float", 15.0,
+     0.0001, 90.0),
+    ("WarpSize", "Warp", "Blend with Previous", "float", 0.5, 0.0, 1.0),
+    ("WarpStrength", "Strength", "Blend with Previous", "float", 0.0, 0.0, 1.0),
+    ("Enhance", "Enhance", "Post Process", "enum", "Autolevel", COLORIZE_ENHANCE, None),
+    ("ColorByID", "Color by ID", "Post Process", "bool", False, 0, 1),
+)
+# Dunes (QuadSpinner.Gaea.Nodes.Dunes, Gaea 3.0, Simulate): wind-blown sand.
+# Ports In, Mask (the bridge's mask), SandIn, Emitter, Removal (left to the
+# project); outputs Out, Wear, Sand. Ranges and names from Gaea.Nodes.dll;
+# defaults as a new node shows them in Gaea 3.0 (Sand Amount 0.01, Emission
+# 0.25, Removal 1.0 differ from the dll's reset values 1, 0.5, 0.5). Feature
+# Scale's new-node value is not known (100 = the dll's reset value). Emission
+# works only with the Emitter port connected, Removal with the Removal port.
+DUNES_SAND_IN = ("Added", "Included")
+DUNES_PARAMS = (
+    ("Duration", "Duration", "Dunes", "float", 0.05, 0.0, 1.0),
+    ("FeatureScale", "Feature Scale", "Dunes", "float", 100.0, 1.0, 2000.0),
+    ("ProfileAsymmetry", "Profile Asymmetry", "Dunes", "float", 0.5, 0.0001, 1.0),
+    ("WindAzimuth", "Wind Azimuth", "Dunes", "float", 90.0, 0.0, 360.0),
+    ("ReposeAngle", "Repose Angle", "Dunes", "float", 32.0, 0.0, 90.0),
+    ("Amount", "Sand Amount", "Dunes", "float", 0.01, 0.0, 1.0),
+    ("Emission", "Emission", "Dunes", "float", 0.25, 0.0001, 1.0),
+    ("Removal", "Removal", "Dunes", "float", 1.0, 0.0001, 1.0),
+    ("SandInMode", "Sand In", "Dunes", "enum", "Added", DUNES_SAND_IN, None),
+)
+
+# Kinds with defaults not all known for Gaea 3: their values are not pinned in
+# build copies, so a value left alone keeps Gaea's own default.
+UNPINNED_KINDS = ("Colorize", "Dunes")
 
 # Further Gaea nodes of a bridge's project whose values sit in the same tab:
 # kind -> ((node kind, parameter name prefix, spec), ...). The prefix keeps the
@@ -1240,8 +1354,9 @@ def _prefixed(prefix, specs):
 # Gaea node kind (type name) -> its parameter spec: one bridge HDA per kind
 # (companion nodes' parameters appended, prefixed).
 EROSION_SPECS = {"Erosion2": EROSION2_PARAMS, "Erosion": EROSION1_PARAMS,
-                 "SuperColor": SUPERCOLOR_PARAMS, "Thermal2": THERMAL2_PARAMS,
-                 "Wizard2": WIZARD2_PARAMS}
+                 "Thermal2": THERMAL2_PARAMS,
+                 "Wizard2": WIZARD2_PARAMS, "Colorize": COLORIZE_PARAMS,
+                 "Dunes": DUNES_PARAMS}
 EROSION_SPECS["Craggy"] = CRAGGY_PARAMS + _prefixed(
     "Combine_", COMPANION_NODES["Craggy"][0][2])
 
@@ -1309,8 +1424,8 @@ def _coerce_kind(kind, value):
         if isinstance(value, dict):
             value = (value.get("R", 0.0), value.get("G", 0.0), value.get("B", 0.0))
         return tuple(float(component) for component in value)[:3]
-    if kind == "enum":
-        return str(value)
+    if kind in ("enum", "choice"):
+        return "" if value is None else str(value).strip()
     if kind == "float2":
         if isinstance(value, dict):  # Gaea leaves out components equal to 0
             value = (value.get("X", 0.0), value.get("Y", 0.0))
@@ -1454,9 +1569,14 @@ def read_node_params(node, specs):
     return values
 
 
-def apply_node_params(node, specs, values):
+def apply_node_params(node, specs, values, pin=False):
     """Write the values that differ from the node's current ones; unknown names
-    are skipped. Returns the names that changed."""
+    are skipped. Returns the names that changed.
+
+    ``pin``: also store values the node leaves to its default. Gaea saves only
+    values that differ from the default and the specs hold Gaea 2.3's defaults,
+    which Gaea 3 changed for some properties (its migration writes e.g. Thermal
+    Anisotropy 0.25 out): pinned, Gaea 3 builds the values Houdini shows."""
     known = {spec[0]: spec for spec in specs}
     changed = []
     for name, value in sorted(values.items()):
@@ -1466,8 +1586,12 @@ def apply_node_params(node, specs, values):
         kind, default = spec[3], spec[4]
         if kind == "enum" and str(value) not in spec[5]:
             continue
+        if kind == "choice" and not _coerce_kind(kind, value):
+            continue  # "": the project's own value
         try:
             if _same_kind(kind, value, node.get(name, default)):
+                if pin and name not in node:
+                    node[name] = _to_gaea(kind, value)
                 continue
             node[name] = _to_gaea(kind, value)
         except (TypeError, ValueError):
@@ -1482,51 +1606,111 @@ def _load_project(path):
 
 
 # --------------------------------------------------------------------------- #
-# SuperColor palettes: Gaea's CLUT library (Resources/Color/<Library>.clut)
+# Colorize palettes: Gaea 3's gradient library (Resources/Color/Gradients.json)
 # --------------------------------------------------------------------------- #
 
-CLUT_STRIP_WIDTH = 512  # each palette: 512 RGB8 pixels
+# Gradients.json: {"Gradients": [{"Id": GUID, "Name": "0017", "Colors": base64 of
+# 512 RGB8 stops, "Analysis": {"c": {category: score 0..1}, ...}}]}. Colorize's
+# CLUT property is the Id of the chosen one (SatMaps and CLUT modes).
+# UserGradients.json next to it holds the user's own, same layout.
+CLUT_STRIP_WIDTH = 512  # each palette: 512 RGB8 stops
 CLUT_ENTRY_SIZE = CLUT_STRIP_WIDTH * 3
-CLUT_HEADER_SIZE = 4    # little-endian int32: number of palettes
+GRADIENT_FILES = ("Gradients.json", "UserGradients.json")
+# Gaea's own classification of each gradient (Analysis "c"), offered as filters.
+GRADIENT_CATEGORIES = ("Rock", "Earthy", "Desert", "Vegetation", "Water", "SnowIce",
+                       "Mineral", "Lava", "Warm", "Cool", "Muted", "Vivid",
+                       "HighContrast", "Neutral")
+_GRADIENT_CACHE = {}   # path -> ((size, mtime), [Gradient])
 
 
-def clut_path(gaea_exe, library):
-    """Path of a Gaea palette library file next to Gaea.exe, or ""."""
+@dataclass
+class Gradient:
+    id: str
+    name: str
+    strip: bytes            # CLUT_ENTRY_SIZE bytes of sRGB stops
+    scores: dict            # category -> 0..1 (Gaea's analysis)
+    user: bool = False
+    index: int = 0          # position in its file: Gaea's list number (016)
+
+    @property
+    def label(self):
+        """The number Gaea's list shows on the chosen palette: "016" (the
+        library's 17th, Name "0017"); user palettes "U003"."""
+        return ("U{:03d}" if self.user else "{:03d}").format(self.index)
+
+
+def gradient_library_paths(gaea_exe):
+    """The gradient library files next to Gaea.exe (Resources/Color), or []."""
     if not gaea_exe:
-        return ""
-    return os.path.join(os.path.dirname(gaea_exe), "Resources", "Color",
-                        "{}.clut".format(library))
+        return []
+    folder = os.path.join(os.path.dirname(gaea_exe), "Resources", "Color")
+    return [os.path.join(folder, name) for name in GRADIENT_FILES]
 
 
-def clut_count(path):
-    """Number of palettes in a .clut file (0 when unreadable)."""
+def _read_gradient_file(path, user=False):
+    import base64
+
     try:
-        with open(path, "rb") as handle:
-            header = handle.read(CLUT_HEADER_SIZE)
-        if len(header) < CLUT_HEADER_SIZE:
-            return 0
-        count = int.from_bytes(header, "little")
-        return count if 0 < count * CLUT_ENTRY_SIZE + CLUT_HEADER_SIZE <= \
-            os.path.getsize(path) else 0
+        info = os.stat(path)
     except OSError:
-        return 0
-
-
-def read_clut(path, index, samples=16, reverse=False):
-    """Palette ``index`` of a .clut file as ``samples`` evenly spaced (r, g, b)
-    tuples in 0..1 (sRGB bytes converted to linear, as Houdini's ramps expect),
-    or None when the file or the index is not there."""
-    count = clut_count(path)
-    if index < 0 or index >= count:
-        return None
+        return []
+    stamp = (info.st_size, info.st_mtime_ns)
+    cached = _GRADIENT_CACHE.get(path)
+    if cached and cached[0] == stamp:
+        return cached[1]
     try:
-        with open(path, "rb") as handle:
-            handle.seek(CLUT_HEADER_SIZE + index * CLUT_ENTRY_SIZE)
-            strip = handle.read(CLUT_ENTRY_SIZE)
-    except OSError:
-        return None
-    if len(strip) < CLUT_ENTRY_SIZE:
-        return None
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            entries = (json.load(handle) or {}).get("Gradients") or []
+    except (OSError, ValueError):
+        return []
+    gradients = []
+    for entry in entries:
+        try:
+            strip = base64.b64decode(entry.get("Colors") or "")
+        except (TypeError, ValueError):
+            continue
+        if len(strip) != CLUT_ENTRY_SIZE or not entry.get("Id"):
+            continue
+        scores = ((entry.get("Analysis") or {}).get("c") or {})
+        gradients.append(Gradient(str(entry["Id"]).lower(), str(entry.get("Name", "")),
+                                  strip, dict(scores), user, len(gradients)))
+    _GRADIENT_CACHE[path] = (stamp, gradients)
+    return gradients
+
+
+def load_gradients(gaea_exe):
+    """Every gradient of the Gaea install's library, then the user's; [] when
+    Gaea Exe is not set or the files are missing."""
+    gradients = []
+    for index, path in enumerate(gradient_library_paths(gaea_exe)):
+        gradients += _read_gradient_file(path, user=index > 0)
+    return gradients
+
+
+def find_gradient(gradients, gradient_id):
+    """The gradient with that id (case ignored), or None."""
+    wanted = str(gradient_id or "").strip().lower()
+    for gradient in gradients:
+        if gradient.id == wanted:
+            return gradient
+    return None
+
+
+def filter_gradients(gradients, category="", text=""):
+    """Gradients scoring at least 0.5 in ``category`` (best first), else all in
+    library order; ``text`` keeps those whose number (016) contains it."""
+    if category:
+        gradients = sorted((g for g in gradients if g.scores.get(category, 0.0) >= 0.5),
+                           key=lambda g: -g.scores.get(category, 0.0))
+    text = str(text or "").strip().casefold()
+    if text:
+        gradients = [g for g in gradients if text in g.label.casefold()]
+    return list(gradients)
+
+
+def gradient_colors(strip, samples=16, reverse=False):
+    """``samples`` evenly spaced stops of a gradient strip as linear (r, g, b)
+    in 0..1 (sRGB bytes converted, as Houdini's ramps expect)."""
     samples = max(2, int(samples))
     colors = []
     for i in range(samples):
@@ -1536,26 +1720,6 @@ def read_clut(path, index, samples=16, reverse=False):
         colors.append(tuple(_srgb_to_linear(strip[pixel * 3 + c] / 255.0)
                             for c in range(3)))
     return colors
-
-
-def read_clut_strips(path, reverse=False):
-    """Every palette of a .clut file as its raw sRGB strip (bytes of
-    CLUT_ENTRY_SIZE, 512 RGB8 pixels), in file order; [] when unreadable.
-    These are the thumbnails of the palette picker."""
-    count = clut_count(path)
-    if not count:
-        return []
-    try:
-        with open(path, "rb") as handle:
-            handle.seek(CLUT_HEADER_SIZE)
-            data = handle.read(count * CLUT_ENTRY_SIZE)
-    except OSError:
-        return []
-    strips = [data[i * CLUT_ENTRY_SIZE:(i + 1) * CLUT_ENTRY_SIZE] for i in range(count)]
-    strips = [strip for strip in strips if len(strip) == CLUT_ENTRY_SIZE]
-    if reverse:
-        strips = [_reverse_strip(strip) for strip in strips]
-    return strips
 
 
 def _reverse_strip(strip):
@@ -1587,6 +1751,7 @@ def write_template_copy(config, destination):
     doesn't know are left as they are. Returns the names that were changed.
     """
     data = _load_project(config.gaea_project)
+    gaea3 = project_gaea_major(data) >= 3
     changed = []
     if config.use_template:
         parts = bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
@@ -1599,7 +1764,9 @@ def write_template_copy(config, destination):
             else:
                 values = {name: value for name, value in config.erosion_params.items()
                           if not (prefixes and name.startswith(prefixes))}
-            changed += [prefix + name for name in apply_node_params(node, specs, values)]
+            pin = gaea3 and config.erosion_kind not in UNPINNED_KINDS
+            changed += [prefix + name for name in
+                        apply_node_params(node, specs, values, pin=pin)]
     if config.erosion_kind in MASKED_EFFECT_KINDS:
         parts = bridge_nodes_of_project(data, config.erosion_kind, config.erosion_node)
         if order_masked_effect(parts[0][0], parts[1][0]):
@@ -1609,14 +1776,14 @@ def write_template_copy(config, destination):
         if removed:
             changed.append("tint skipped ({} nodes)".format(len(removed)))
     for node in input_file_nodes(data, config):
-        if not _same_path(node.get("FileName", ""), config.input_path):
-            node["FileName"] = os.path.normpath(config.input_path)
+        if not _same_path(node_file_path(node), config.input_path):
+            set_node_file_path(node, os.path.normpath(config.input_path))
             if "input file" not in changed:
                 changed.append("input file")
     for ports, path, label in _mask_port_targets(config):
         for mask in mask_file_nodes(data, ports):
-            if not _same_path(mask.get("FileName", ""), path):
-                mask["FileName"] = os.path.normpath(path)
+            if not _same_path(node_file_path(mask), path):
+                set_node_file_path(mask, os.path.normpath(path))
                 note = "mask file" if ports == MASK_PORT_NAMES else \
                     "{} file".format(label.lower())
                 if note not in changed:
@@ -1632,8 +1799,13 @@ def write_template_copy(config, destination):
         if not _same_path(export.get("OutputPath", ""), config.output_dir):
             export["OutputPath"] = os.path.normpath(config.output_dir)
             fixed = True
-        if export.get("Format", "EXR") != "EXR":
+        # Gaea 3's default format is not known to be EXR: stated there.
+        if export.get("Format", None if gaea3 else "EXR") != "EXR":
             export["Format"] = "EXR"
+            fixed = True
+        save = export.get("SaveDefinition")
+        if isinstance(save, dict) and save.get("Format", "EXR") != "EXR":
+            save["Format"] = "EXR"
             fixed = True
         if export.get("IfFileExists", "Overwrite") != "Overwrite":
             export["IfFileExists"] = "Overwrite"
@@ -2888,10 +3060,16 @@ EROSION_PARM_PREFIX = "ero_"
 
 def node_erosion_kind(node):
     """The Gaea erosion node a bridge HDA drives ("Erosion2" or "Erosion"), from
-    its hidden erosion_kind parameter; older HDAs without it are Erosion2."""
+    its hidden erosion_kind parameter; older HDAs without it are Erosion2.
+    Nodes saved as SuperColor bridges are the Colorize bridge now (same HDA)."""
     parm = node.parm("erosion_kind")
     kind = parm.evalAsString() if parm is not None else ""
+    kind = LEGACY_KINDS.get(kind, kind)
     return kind if kind in EROSION_SPECS else "Erosion2"
+
+
+# Kinds an HDA of an earlier version may still name: kind -> today's kind.
+LEGACY_KINDS = {"SuperColor": "Colorize"}
 
 
 def _erosion_params_from_node(node):
@@ -2899,7 +3077,7 @@ def _erosion_params_from_node(node):
     skipped)."""
     values = {}
     for name, kind in erosion_types(node_erosion_kind(node)).items():
-        if kind == "float2":
+        if kind in ("float2", "color"):
             parm = node.parmTuple(EROSION_PARM_PREFIX + name)
         else:
             parm = node.parm(EROSION_PARM_PREFIX + name)
@@ -2944,59 +3122,70 @@ PALETTE_PREVIEW_PARM = "palette_preview"
 PALETTE_INFO_PARM = "_palette_info"
 
 
+def _node_palette_state(node):
+    """(gradient id, reverse, gaea exe) set on a Colorize bridge node."""
+    clut_parm = node.parm(EROSION_PARM_PREFIX + "CLUT")
+    reverse_parm = node.parm(EROSION_PARM_PREFIX + "Reverse")
+    gradient_id = clut_parm.evalAsString().strip() if clut_parm is not None else ""
+    reverse = bool(reverse_parm.eval()) if reverse_parm is not None else False
+    config = BridgeConfig.load(overrides=overrides_from_node(node))
+    apply_shared_paths(config)
+    return gradient_id, reverse, config.gaea_exe
+
+
 def update_palette_preview(node):
-    """SuperColor bridge: show the chosen Gaea palette (Library + Palette index,
-    Reverse) in the node's preview ramp, read from Gaea's own .clut files next
-    to Gaea Exe. Returns the info text (also written to the info field)."""
+    """Colorize bridge: show the chosen gradient (Palette Id, Reverse) in the
+    node's preview ramp, read from Gaea's Resources/Color/Gradients.json next to
+    Gaea Exe. Returns the info text (also written to the info field)."""
     import hou
 
     ramp_parm = node.parm(PALETTE_PREVIEW_PARM)
     if ramp_parm is None:
         return ""
-    library_parm = node.parm(EROSION_PARM_PREFIX + "Library")
-    index_parm = node.parm(EROSION_PARM_PREFIX + "LibraryItem")
-    reverse_parm = node.parm(EROSION_PARM_PREFIX + "Reverse")
-    library = library_parm.evalAsString() if library_parm is not None else "Rock"
-    index = int(index_parm.eval()) if index_parm is not None else 0
-    reverse = bool(reverse_parm.eval()) if reverse_parm is not None else False
-    config = BridgeConfig.load(overrides=overrides_from_node(node))
-    apply_shared_paths(config)
-    path = clut_path(config.gaea_exe, library)
-    count = clut_count(path) if path else 0
-    colors = read_clut(path, index, reverse=reverse) if count else None
-    if colors is None:
+    gradient_id, reverse, gaea_exe = _node_palette_state(node)
+    gradients = load_gradients(gaea_exe)
+    gradient = find_gradient(gradients, gradient_id) if gradient_id else None
+    if gradient is None:
         gray = ((0.3, 0.3, 0.3), (0.3, 0.3, 0.3))
         ramp = hou.Ramp((hou.rampBasis.Linear,) * 2, (0.0, 1.0), gray)
-        if not count:
-            info = "Palette preview needs Gaea Exe (Paths tab): {}.clut not found.".format(
-                library)
+        if not gradients:
+            info = "Palette preview needs Gaea Exe (Paths tab): Gradients.json not found."
+        elif not gradient_id:
+            info = "No palette chosen here: the project's is used (Read from Project " \
+                   "or Choose Palette...)."
         else:
-            info = "{} has palettes 0..{}; {} is out of range.".format(
-                library, count - 1, index)
+            info = "Palette {} is not in Gaea's library.".format(gradient_id)
     else:
+        colors = gradient_colors(gradient.strip, reverse=reverse)
         keys = tuple(i / float(len(colors) - 1) for i in range(len(colors)))
         ramp = hou.Ramp((hou.rampBasis.Linear,) * len(colors), keys, tuple(colors))
-        info = "{} palette {} of 0..{}{}".format(library, index, count - 1,
-                                                  " (reversed)" if reverse else "")
+        info = "Palette {}{}{}".format(gradient.label, " (user)" if gradient.user else "",
+                                       " (reversed)" if reverse else "")
     ramp_parm.set(ramp)
     _set_parm_if_present(node, PALETTE_INFO_PARM, info)
     return info
 
 
-def on_supercolor_parm_changed(node):
-    """Callback of every SuperColor parameter: refresh the palette preview, then
+def on_colorize_parm_changed(node):
+    """Callback of every Colorize parameter: refresh the palette preview, then
     Auto Build on Change like the erosion values."""
     update_palette_preview(node)
     _sync_palette_picker(node)
     return on_erosion_parm_changed(node)
 
 
+on_supercolor_parm_changed = on_colorize_parm_changed  # HDAs built before Colorize
+
+
 # --------------------------------------------------------------------------- #
-# SuperColor palette picker: a window with every palette of a Library as a
-# thumbnail (Qt, lazily imported so the module stays importable without a UI)
+# Colorize palette picker: a window with every gradient of Gaea's library as a
+# thumbnail, filtered like Gaea's list (Qt, lazily imported so the module stays
+# importable without a UI)
 # --------------------------------------------------------------------------- #
 
-PALETTE_THUMB_SIZE = (168, 26)
+PALETTE_THUMB_SIZE = (150, 20)   # Gaea's list: three wide strips per row
+PALETTE_COLUMNS = 3
+PALETTE_GAP = 4
 _PALETTE_PICKERS = {}   # node session id -> picker window
 _PalettePicker = None
 
@@ -3011,26 +3200,13 @@ def _qt_modules():
 
 
 def palette_thumbnail(strip, size=PALETTE_THUMB_SIZE):
-    """A QPixmap of one palette strip (bytes from read_clut_strips)."""
+    """A QPixmap of one gradient strip (CLUT_ENTRY_SIZE sRGB bytes)."""
     QtCore, QtGui, _ = _qt_modules()
     image = QtGui.QImage(strip, CLUT_STRIP_WIDTH, 1, CLUT_STRIP_WIDTH * 3,
                          QtGui.QImage.Format_RGB888)
     scaled = image.scaled(size[0], size[1], QtCore.Qt.IgnoreAspectRatio,
                           QtCore.Qt.SmoothTransformation)
     return QtGui.QPixmap.fromImage(scaled)
-
-
-def _node_palette_state(node):
-    """(library, index, reverse, clut path) currently set on a SuperColor node."""
-    library_parm = node.parm(EROSION_PARM_PREFIX + "Library")
-    index_parm = node.parm(EROSION_PARM_PREFIX + "LibraryItem")
-    reverse_parm = node.parm(EROSION_PARM_PREFIX + "Reverse")
-    library = library_parm.evalAsString() if library_parm is not None else "Rock"
-    index = int(index_parm.eval()) if index_parm is not None else 0
-    reverse = bool(reverse_parm.eval()) if reverse_parm is not None else False
-    config = BridgeConfig.load(overrides=overrides_from_node(node))
-    apply_shared_paths(config)
-    return library, index, reverse, clut_path(config.gaea_exe, library)
 
 
 def _palette_picker_class():
@@ -3040,28 +3216,81 @@ def _palette_picker_class():
         return _PalettePicker
     QtCore, QtGui, QtWidgets = _qt_modules()
 
+    LABEL_ROLE = QtCore.Qt.UserRole + 1
+
+    class ThumbDelegate(QtWidgets.QStyledItemDelegate):
+        """Draw a palette like Gaea's list: the strip fills its cell, no text;
+        the chosen one framed with its number on it, hover lightly framed."""
+
+        def sizeHint(self, option, index):
+            return QtCore.QSize(PALETTE_THUMB_SIZE[0] + PALETTE_GAP,
+                                PALETTE_THUMB_SIZE[1] + PALETTE_GAP)
+
+        def paint(self, painter, option, index):
+            painter.save()
+            rect = option.rect.adjusted(PALETTE_GAP // 2, PALETTE_GAP // 2,
+                                        -(PALETTE_GAP // 2), -(PALETTE_GAP // 2))
+            icon = index.data(QtCore.Qt.DecorationRole)
+            if icon is not None:
+                painter.drawPixmap(rect, icon.pixmap(rect.size()))
+            selected = bool(option.state & QtWidgets.QStyle.State_Selected)
+            hover = bool(option.state & QtWidgets.QStyle.State_MouseOver)
+            if selected or hover:
+                pen = QtGui.QPen(QtGui.QColor(235, 235, 235) if selected
+                                 else QtGui.QColor(140, 140, 140))
+                pen.setWidth(2 if selected else 1)
+                painter.setPen(pen)
+                painter.setBrush(QtCore.Qt.NoBrush)
+                painter.drawRect(rect.adjusted(0, 0, -1, -1))
+            if selected:
+                text = str(index.data(LABEL_ROLE) or "")
+                font = painter.font()
+                font.setPointSizeF(max(6.0, font.pointSizeF() * 0.8))
+                painter.setFont(font)
+                width = painter.fontMetrics().horizontalAdvance(text) + 8 \
+                    if hasattr(painter.fontMetrics(), "horizontalAdvance") \
+                    else painter.fontMetrics().width(text) + 8
+                badge = QtCore.QRect(rect.right() - width - 4, rect.top() + 3, width,
+                                     rect.height() - 6)
+                painter.setPen(QtCore.Qt.NoPen)
+                painter.setBrush(QtGui.QColor(20, 20, 20, 215))
+                painter.drawRect(badge)
+                painter.setPen(QtGui.QColor(235, 235, 235))
+                painter.drawText(badge, QtCore.Qt.AlignCenter, text)
+            painter.restore()
+
     class PalettePicker(QtWidgets.QDialog):
-        """Thumbnails of every palette in the chosen Library; a click sets
-        Library + Palette on the bridge node (and Auto Build runs if on)."""
+        """Thumbnails of Gaea's gradients; a click sets the node's Palette Id
+        (and Auto Build runs if on)."""
 
         def __init__(self, node, parent=None):
             super(PalettePicker, self).__init__(parent)
             self._node_id = node.sessionId()
-            self._loaded = None   # (clut path, reverse) shown in the list
+            self._loaded = None   # (gaea exe, category, text, reverse) listed
             self._updating = False
+            self._icons = {}      # (gradient id, reverse) -> QIcon
             self.setWindowTitle("Gaea Palettes: {}".format(node.name()))
             self.setWindowFlags(QtCore.Qt.Tool | QtCore.Qt.WindowCloseButtonHint |
                                 QtCore.Qt.WindowMinMaxButtonsHint)
-            self.resize(4 * (PALETTE_THUMB_SIZE[0] + 24) + 52, 560)
+            self.resize(PALETTE_COLUMNS * (PALETTE_THUMB_SIZE[0] + PALETTE_GAP) + 60, 560)
 
-            self.library = QtWidgets.QComboBox()
-            self.library.addItems(list(SUPERCOLOR_LIBRARY))
+            self.category = QtWidgets.QComboBox()
+            self.category.addItem("All", "")
+            for name in GRADIENT_CATEGORIES:
+                self.category.addItem(
+                    "".join(" " + c if c.isupper() and i else c for i, c in enumerate(name)),
+                    name)
+            self.search = QtWidgets.QLineEdit()
+            self.search.setPlaceholderText("Number (016)")
+            self.search.setClearButtonEnabled(True)
+            self.search.setMaximumWidth(110)
             self.reverse = QtWidgets.QCheckBox("Reverse")
             self.info = QtWidgets.QLabel()
             self.info.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
             top = QtWidgets.QHBoxLayout()
-            top.addWidget(QtWidgets.QLabel("Library"))
-            top.addWidget(self.library)
+            top.addWidget(QtWidgets.QLabel("Filter"))
+            top.addWidget(self.category)
+            top.addWidget(self.search)
             top.addSpacing(12)
             top.addWidget(self.reverse)
             top.addStretch(1)
@@ -3073,16 +3302,15 @@ def _palette_picker_class():
             self.list.setMovement(QtWidgets.QListView.Static)
             self.list.setWrapping(True)
             self.list.setUniformItemSizes(True)
-            self.list.setSpacing(5)
+            self.list.setSpacing(0)
+            self.list.setGridSize(QtCore.QSize(PALETTE_THUMB_SIZE[0] + PALETTE_GAP,
+                                               PALETTE_THUMB_SIZE[1] + PALETTE_GAP))
             self.list.setIconSize(QtCore.QSize(*PALETTE_THUMB_SIZE))
+            self.list.setItemDelegate(ThumbDelegate(self.list))
+            self.list.setMouseTracking(True)
             self.list.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
             self.list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-            # Frame the whole thumbnail of the chosen palette, not just its number.
-            self.list.setStyleSheet(
-                "QListWidget::item { padding: 3px; border: 2px solid transparent; }"
-                "QListWidget::item:selected { border: 2px solid palette(highlight);"
-                " background: transparent; }"
-                "QListWidget::item:hover { border: 2px solid palette(mid); }")
+            self.list.setStyleSheet("QListWidget { background: rgb(28, 28, 28); }")
 
             close = QtWidgets.QPushButton("Close")
             close.clicked.connect(self.close)
@@ -3097,7 +3325,8 @@ def _palette_picker_class():
             layout.addWidget(self.list, 1)
             layout.addLayout(bottom)
 
-            self.library.currentTextChanged.connect(self._on_library)
+            self.category.currentIndexChanged.connect(lambda _: self.refresh())
+            self.search.textChanged.connect(lambda _: self.refresh())
             self.reverse.toggled.connect(self._on_reverse)
             self.list.currentItemChanged.connect(self._on_current_item)
             self.list.itemClicked.connect(self._on_item)
@@ -3113,55 +3342,63 @@ def _palette_picker_class():
             return node
 
         def refresh(self):
-            """Mirror the node's Library / Palette / Reverse; reload the
-            thumbnails when the library (file) or Reverse changed."""
+            """Mirror the node's Palette Id / Reverse; reload the thumbnails
+            when the filter, the library or Reverse changed."""
             node = self.node()
             if node is None:
                 return
-            library, index, reverse, path = _node_palette_state(node)
+            gradient_id, reverse, gaea_exe = _node_palette_state(node)
             self._updating = True
             try:
-                if self.library.currentText() != library:
-                    self.library.setCurrentText(library)
                 self.reverse.setChecked(reverse)
-                if self._loaded != (path, reverse):
-                    self._fill(path, reverse, library)
-                self._select(index)
+                state = (gaea_exe, self.category.currentData(), self.search.text(),
+                         reverse)
+                if self._loaded != state:
+                    self._fill(*state)
+                self._select(gradient_id)
             finally:
                 self._updating = False
 
-        def _fill(self, path, reverse, library):
+        def _icon(self, gradient, reverse):
+            key = (gradient.id, reverse)
+            icon = self._icons.get(key)
+            if icon is None:
+                strip = _reverse_strip(gradient.strip) if reverse else gradient.strip
+                icon = self._icons[key] = QtGui.QIcon(palette_thumbnail(strip))
+            return icon
+
+        def _fill(self, gaea_exe, category, text, reverse):
             self.list.clear()
-            strips = read_clut_strips(path, reverse=reverse) if path else []
-            for i, strip in enumerate(strips):
-                item = QtWidgets.QListWidgetItem(QtGui.QIcon(palette_thumbnail(strip)),
-                                                 str(i))
-                item.setToolTip("{} {}".format(library, i))
-                item.setData(QtCore.Qt.UserRole, i)
+            library = load_gradients(gaea_exe)
+            shown = filter_gradients(library, category, text)
+            for gradient in shown:
+                item = QtWidgets.QListWidgetItem(self._icon(gradient, reverse), "")
+                item.setData(LABEL_ROLE, gradient.label)
+                tip = gradient.label + (" (user)" if gradient.user else "")
+                if category:
+                    tip += " - {} {:.0%}".format(category, gradient.scores.get(category, 0))
+                item.setToolTip(tip)
+                item.setData(QtCore.Qt.UserRole, gradient.id)
                 self.list.addItem(item)
-            self._loaded = (path, reverse)
-            if strips:
-                self.info.setText("{} palettes".format(len(strips)))
+            self._loaded = (gaea_exe, category, text, reverse)
+            if library:
+                self.info.setText("{} of {} palettes".format(len(shown), len(library)))
             else:
-                self.info.setText("{}.clut not found: set Gaea Exe (Paths tab)".format(
-                    library))
+                self.info.setText("Gradients.json not found: set Gaea Exe (Paths tab)")
 
-        def _select(self, index):
-            if 0 <= index < self.list.count():
-                item = self.list.item(index)
-                self.list.setCurrentItem(item)
-                self.list.scrollToItem(item,
-                                       QtWidgets.QAbstractItemView.PositionAtCenter)
-            else:
-                self.list.setCurrentItem(None)
-
-        def current_values(self):
-            item = self.list.currentItem()
-            index = item.data(QtCore.Qt.UserRole) if item is not None else None
-            return self.library.currentText(), index, self.reverse.isChecked()
+        def _select(self, gradient_id):
+            wanted = str(gradient_id or "").strip().lower()
+            for row in range(self.list.count()):
+                item = self.list.item(row)
+                if item.data(QtCore.Qt.UserRole) == wanted:
+                    self.list.setCurrentItem(item)
+                    self.list.scrollToItem(item,
+                                           QtWidgets.QAbstractItemView.PositionAtCenter)
+                    return
+            self.list.setCurrentItem(None)
 
         # -- picker -> node ----------------------------------------------- #
-        def _apply(self, library=None, index=None, reverse=None):
+        def _apply(self, gradient_id=None, reverse=None):
             import hou
 
             if self._updating:
@@ -3171,35 +3408,18 @@ def _palette_picker_class():
                 return
             changed = False
             with hou.undos.group("Gaea Bridge: choose palette"):
-                for name, value in (("Library", library), ("LibraryItem", index),
-                                    ("Reverse", reverse)):
-                    parm = node.parm(EROSION_PARM_PREFIX + name)
-                    if parm is None or value is None:
-                        continue
-                    current = parm.evalAsString() if name == "Library" else parm.eval()
-                    if name == "Reverse":
-                        value, current = int(bool(value)), int(bool(current))
-                    if current != value:
-                        parm.set(value)
-                        changed = True
+                parm = node.parm(EROSION_PARM_PREFIX + "CLUT")
+                if parm is not None and gradient_id is not None and \
+                        parm.evalAsString().strip().lower() != gradient_id:
+                    parm.set(gradient_id)
+                    changed = True
+                parm = node.parm(EROSION_PARM_PREFIX + "Reverse")
+                if parm is not None and reverse is not None and \
+                        bool(parm.eval()) != bool(reverse):
+                    parm.set(int(bool(reverse)))
+                    changed = True
             if changed:
-                on_supercolor_parm_changed(node)
-
-        def _on_library(self, library):
-            if self._updating:
-                return
-            node = self.node()
-            if node is None:
-                return
-            config = BridgeConfig.load(overrides=overrides_from_node(node))
-            apply_shared_paths(config)
-            path = clut_path(config.gaea_exe, library)
-            _, index, reverse, _ = _node_palette_state(node)
-            count = clut_count(path)
-            if count:
-                index = min(index, count - 1)
-            self._apply(library=library, index=index)
-            self.refresh()
+                on_colorize_parm_changed(node)
 
         def _on_reverse(self, checked):
             if self._updating:
@@ -3213,14 +3433,14 @@ def _palette_picker_class():
         def _on_item(self, item):
             if item is None or self._updating:
                 return
-            self._apply(index=item.data(QtCore.Qt.UserRole))
+            self._apply(gradient_id=item.data(QtCore.Qt.UserRole))
 
     _PalettePicker = PalettePicker
     return PalettePicker
 
 
 def choose_palette(node):
-    """Button "Choose Palette..." of the SuperColor bridge: open (or bring back)
+    """Button "Choose Palette..." of the Colorize bridge: open (or bring back)
     the palette picker window of this node. Returns the window."""
     key = node.sessionId()
     picker = _PALETTE_PICKERS.get(key)
