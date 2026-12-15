@@ -288,7 +288,7 @@ class SwarmTests(unittest.TestCase):
         self._project(file_name="D:/elsewhere/in.exr", out_dir="D:/elsewhere",
                       export_format="GaeaRaw")
         problems = " ".join(ghb.check_project_paths(self.cfg))
-        self.assertIn("No File node", problems)
+        self.assertIn("No File/Import node", problems)
         self.assertIn("Output Path", problems)
         self.assertIn("Format EXR", problems)
 
@@ -632,7 +632,7 @@ class Thermal2Tests(unittest.TestCase):
         # A File node on AreaMask (if the project has one) reads the mask input.
         with open(copy, encoding="utf-8") as handle:
             for node in ghb.mask_file_nodes(json.load(handle)):
-                self.assertTrue(ghb._same_path(node["FileName"], cfg.mask_input_path))
+                self.assertTrue(ghb._same_path(ghb.node_file_path(node), cfg.mask_input_path))
         cfg.gaea_project = copy
         self.assertEqual(ghb.check_project_paths(cfg), [])
 
@@ -748,7 +748,7 @@ class CraggyTests(unittest.TestCase):
         # Already in that order: left alone.
         self.assertFalse(ghb.order_masked_effect(craggy, combine))
         # The mask File feeds the Combine's Mask port; the terrain File both nodes.
-        files = {n["Id"]: os.path.basename(str(n.get("FileName")))
+        files = {n["Id"]: os.path.basename(ghb.node_file_path(n))
                  for n in ghb._collect_nodes(data, "File", [])}
         self.assertEqual(sorted(files.values()), ["input_height.exr", "input_mask.exr"])
         cfg.gaea_project = copy
@@ -765,6 +765,120 @@ class CraggyTests(unittest.TestCase):
         with self.assertRaises(ValueError) as raised:
             ghb.bridge_nodes_of_project(data, "Craggy")
         self.assertIn("no Combine node", str(raised.exception))
+
+
+class Gaea3Tests(unittest.TestCase):
+    """Projects saved by Gaea 3 (the samples in GaeaTerrain/): File became
+    Import (path in "Filename"), Thermal2 Thermal, Wizard2 Wizard, SuperColor
+    and Tint Colorize. Gaea 2 projects keep working (the other test classes)."""
+
+    TERRAIN = os.path.join(HERE, "..", "GaeaTerrain")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _sample(self, name):
+        path = os.path.join(self.TERRAIN, name + ".terrain")
+        if not os.path.isfile(path):
+            self.skipTest("sample project not present")
+        data = ghb._load_project(path)
+        if ghb.project_gaea_major(data) < 3:
+            self.skipTest("sample not saved by Gaea 3")
+        return path, data
+
+    def test_node_classes(self):
+        node = {"$type": "QuadSpinner.Gaea.Nodes.Nodes.V3.Colorize, Gaea.Nodes"}
+        self.assertEqual(ghb.gaea_node_class(node), "Colorize")
+        self.assertEqual(ghb.gaea_node_class({"$type": "Other.Thing, X"}), "")
+        data = {"a": {"$type": "QuadSpinner.Gaea.Nodes.Import, Gaea.Nodes", "Id": 1},
+                "b": {"$type": "QuadSpinner.Gaea.Nodes.File, Gaea.Nodes", "Id": 2},
+                "c": {"$type": "QuadSpinner.Gaea.Nodes.Thermal, Gaea.Nodes", "Id": 3}}
+        self.assertEqual(sorted(n["Id"] for n in ghb._collect_nodes(data, "File", [])),
+                         [1, 2])
+        self.assertEqual([n["Id"] for n in ghb._collect_nodes(data, "Thermal2", [])], [3])
+        self.assertEqual(ghb._collect_nodes(data, "Thermal", []), [data["c"]])
+
+    def test_file_path_property(self):
+        imported = {"$type": "QuadSpinner.Gaea.Nodes.Import, Gaea.Nodes"}
+        ghb.set_node_file_path(imported, "C:/a.exr")
+        self.assertEqual(imported["Filename"], "C:/a.exr")
+        self.assertNotIn("FileName", imported)
+        old = {"$type": "QuadSpinner.Gaea.Nodes.File, Gaea.Nodes", "FileName": "x"}
+        ghb.set_node_file_path(old, "C:/b.exr")
+        self.assertEqual(old, {"$type": old["$type"], "FileName": "C:/b.exr"})
+        self.assertEqual(ghb.node_file_path({"FileName": None}), "")
+
+    def test_version(self):
+        self.assertEqual(ghb.project_gaea_major({}), 2)
+        self.assertEqual(ghb.project_gaea_major(
+            {"Metadata": {"Version": "2.2.0.2", "ModifiedVersion": "3.0.0.3000"}}), 3)
+
+    def test_thermal_copy_pins_defaults(self):
+        path, _ = self._sample("thermal2")
+        cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, "b"), gaea_project=path,
+                               erosion_kind="Thermal2", use_template=True,
+                               output_maps=ghb.output_maps_for_kind("Thermal2"))
+        cfg.erosion_params = ghb.read_erosion_params(path, kind="Thermal2")
+        copy = ghb.template_build_path(cfg)
+        ghb.write_template_copy(cfg, copy)
+        data = ghb._load_project(copy)
+        node = ghb.find_erosion_node(data, kind="Thermal2")
+        self.assertEqual(ghb.gaea_node_class(node), "Thermal")
+        # Values Gaea 2 left to its defaults are stated for Gaea 3.
+        for name, value in cfg.erosion_params.items():
+            self.assertEqual(ghb._coerce_kind(ghb.erosion_types("Thermal2")[name],
+                                              node[name]), value)
+        for imported in ghb._collect_nodes(data, "File", []):
+            self.assertEqual(ghb.gaea_node_class(imported), "Import")
+            self.assertNotIn("FileName", imported)
+            self.assertTrue(imported["Filename"])
+        paths = {os.path.basename(ghb.node_file_path(n))
+                 for n in ghb._collect_nodes(data, "File", [])}
+        self.assertEqual(paths, {"input_height.exr", "input_mask.exr",
+                                 "input_sediment_removal.exr"})
+        for export in ghb._collect_nodes(data, "Export", []):
+            if ghb._bridge_export_name(cfg, export):
+                self.assertEqual(export["Format"], "EXR")
+        cfg.gaea_project = copy
+        self.assertEqual(ghb.check_project_paths(cfg, fix_mask_paths=True), [])
+
+    def test_gaea2_copy_does_not_pin(self):
+        nodes = {"1": {"$type": "QuadSpinner.Gaea.Nodes.Thermal2, Gaea.Nodes",
+                       "Id": 1, "Name": "Thermal2"}}
+        node = nodes["1"]
+        self.assertEqual(ghb.apply_node_params(node, ghb.THERMAL2_PARAMS,
+                                               {"Angle": 32.0}), [])
+        self.assertNotIn("Angle", node)
+        self.assertEqual(ghb.apply_node_params(node, ghb.THERMAL2_PARAMS,
+                                               {"Angle": 32.0}, pin=True), [])
+        self.assertEqual(node["Angle"], 32.0)
+
+    def test_export_save_definition_format(self):
+        export = {"Format": "EXR", "SaveDefinition": {"Format": "PNG16"}}
+        self.assertEqual(ghb._export_formats(export), ["EXR", "PNG16"])
+
+    def test_every_sample_finds_its_nodes(self):
+        for name, kind in (("erosion2", "Erosion2"), ("erosion", "Erosion"),
+                           ("thermal2", "Thermal2"), ("wizard2", "Wizard2"),
+                           ("craggy", "Craggy")):
+            path, data = self._sample(name)
+            parts = ghb.bridge_nodes_of_project(data, kind)
+            self.assertTrue(parts, name)
+            cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, name),
+                                   gaea_project=path, erosion_kind=kind,
+                                   output_maps=ghb.output_maps_for_kind(kind))
+            self.assertEqual(len(ghb.input_file_nodes(data, cfg)), 1, name)
+            self.assertEqual(ghb.check_project_paths(cfg, fix_mask_paths=True), [], name)
+
+    def test_supercolor_replaced_by_colorize(self):
+        _, data = self._sample("supercolor")
+        with self.assertRaises(ValueError) as raised:
+            ghb.find_erosion_node(data, kind="SuperColor")
+        self.assertIn("Colorize", str(raised.exception))
 
 
 class _ResNode:
