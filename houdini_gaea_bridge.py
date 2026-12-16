@@ -85,7 +85,11 @@ GLACIATION_OUTPUT_MAPS = {layer: DEFAULT_OUTPUT_MAPS[layer]
                           for layer in ("height", "flow", "wear")}
 KIND_OUTPUT_MAPS = {"Colorize": COLOR_OUTPUT_MAPS, "Dunes": DUNES_OUTPUT_MAPS,
                     "Glaciation": GLACIATION_OUTPUT_MAPS,
-                    "Thermal2": THERMAL_OUTPUT_MAPS, "Craggy": HEIGHT_ONLY_OUTPUT_MAPS}
+                    "Thermal2": THERMAL_OUTPUT_MAPS, "Craggy": HEIGHT_ONLY_OUTPUT_MAPS,
+                    "Fracture": HEIGHT_ONLY_OUTPUT_MAPS,
+                    "Outcrops": HEIGHT_ONLY_OUTPUT_MAPS,
+                    "RockNoise": HEIGHT_ONLY_OUTPUT_MAPS,
+                    "Rockscape": HEIGHT_ONLY_OUTPUT_MAPS}
 
 # Mask layers (everything but height) are normalized to 0..1 on import, and one of
 # them can be copied into the "mask" layer, which Houdini draws in the viewport and
@@ -1350,6 +1354,60 @@ GLACIATION_PARAMS = (
     ("SmoothEdges", "Smooth Edges", "Glaciation", "bool", True, 0, 1),
 )
 
+# Rocky nodes (Gaea 3, Surface > Rocky): each changes the terrain on its In
+# port and is blended back by a Combine whose Mask is the bridge's mask, like
+# Craggy (see COMPANION_NODES / MASKED_EFFECT_KINDS). Names, ranges and enums
+# from Gaea.Nodes.dll (no UpdateUI: every value always shows); defaults as a
+# new node shows them in Gaea 3.0 where the dll declares none or differs
+# (Outcrops Height / Rotation).
+FRACTURE_GUIDES = ("None", "Guided", "Inverted")
+FRACTURE_PARAMS = (
+    ("Size", "Size", "Fracture", "float", 0.25, 0.0, 1.0),
+    ("Depth", "Depth", "Fracture", "float", 0.25, 0.0, 1.0),
+    ("Gap", "Gap", "Fracture", "float", 0.0, 0.0, 1.0),
+    ("Cohesion", "Cohesion", "Fracture", "float", 0.5, 0.0, 1.0),
+    ("Stacks", "Stacks", "Fracture", "float", 0.5, 0.0, 1.0),
+    ("Direction", "Direction", "Fracture", "float", 0.0, 0.0, 360.0),
+    ("Shape", "Shape", "Fracture", "enum", "None", FRACTURE_GUIDES, None),
+    ("Space", "Space", "Fracture", "enum", "None", FRACTURE_GUIDES, None),
+    ("Seed", "Seed", "Fracture", "int", 0, 0, 65535),
+)
+OUTCROP_TYPES = ("A", "B", "C", "D")
+OUTCROPS_PARAMS = (
+    ("Type", "Type", "Outcrops", "enum", "A", OUTCROP_TYPES, None),
+    ("Variations", "Variations", "Outcrops", "int", 3, 2, 10),
+    ("Strata", "Strata", "Outcrops", "float", 0.1, 0.0, 1.0),
+    ("Density", "Density", "Outcrops", "float", 0.2, 0.0, 1.0),
+    ("Shape", "Shape", "Outcrops", "float", 0.0, -1.0, 1.0),
+    ("Chipped", "Chipped", "Outcrops", "bool", True, 0, 1),
+    ("Seed", "Seed", "Outcrops", "int", 0, 0, 65535),
+    ("Size", "Size", "Variation Range", "float2", (0.65, 1.0), 0.0, 1.0),
+    ("Height", "Height", "Variation Range", "float2", (0.45, 1.0), 0.0, 1.0),
+    ("Rotation", "Rotation", "Variation Range", "float2", (0.22, 0.33), 0.0, 1.0),
+)
+ROCK_STYLES = ("A", "B", "C")
+ROCKNOISE_PARAMS = (
+    ("Size", "Size", "RockNoise", "float2", (0.2, 0.6), 0.0, 1.0),
+    ("Variety", "Variety", "RockNoise", "int", 1, 1, 10),
+    ("Octaves", "Octaves", "RockNoise", "int", 50, 2, 500),
+    ("Seed", "Seed", "RockNoise", "int", 0, 0, 65535),
+    ("Style", "Style", "RockNoise", "enum", "A", ROCK_STYLES, None),
+)
+ROCK_CLUSTERS = ("Off", "Large", "Small", "Shattered")
+ROCK_RELIEF = ("Off", "Sharp", "Soft", "Stratified")
+ROCKSCAPE_PARAMS = (
+    ("Size", "Size", "Rockscape", "float", 0.5, 0.0, 1.0),
+    ("Erosion", "Erosion", "Rockscape", "float", 0.5, 0.0, 1.0),
+    ("Breakage", "Breakage", "Rockscape", "float", 0.25, 0.01, 1.0),
+    ("Roughness", "Roughness", "Rockscape", "float", 0.7, 0.0, 1.0),
+    ("Jitter", "Jitter", "Rockscape", "float", 0.5, 0.0, 1.0),
+    ("Clusters", "Clusters", "Rockscape", "enum", "Off", ROCK_CLUSTERS, None),
+    ("Relief", "Relief", "Rockscape", "enum", "Off", ROCK_RELIEF, None),
+    ("Seed", "Seed", "Rockscape", "int", 0, 0, 65535),
+)
+ROCKY_KINDS = ("Fracture", "Outcrops", "RockNoise", "Rockscape")
+UNPINNED_KINDS += ROCKY_KINDS
+
 # Colorize's Texture port ("Tex Guide"): fed from the bridge's second input; with
 # nothing wired the port is left empty in the build copy, as in Gaea, instead of
 # getting an all-white guide.
@@ -1360,7 +1418,8 @@ DETACH_UNWIRED_MASK = ("Colorize",)
 # names of the two nodes apart (Combine_Ratio); the companion is the node of
 # that kind the main node feeds (else the only one in the project).
 COMPANION_NODES = {
-    "Craggy": (("Combine", "Combine_", COMBINE_PARAMS),),
+    kind: (("Combine", "Combine_", COMBINE_PARAMS),)
+    for kind in ("Craggy",) + ROCKY_KINDS
 }
 
 
@@ -1368,29 +1427,49 @@ COMPANION_NODES = {
 # node must feed the Combine's Input 2 and the terrain under it its In, so the
 # effect lands only where the mask is (see COMBINE_PARAMS). Build copies are
 # rewired when the project has the two the other way round.
-MASKED_EFFECT_KINDS = ("Craggy",)
+MASKED_EFFECT_KINDS = ("Craggy",) + ROCKY_KINDS
+
+
+def _port_list(node):
+    ports = node.get("Ports")
+    if isinstance(ports, dict):
+        ports = ports.get("$values")
+    return [port for port in ports or () if isinstance(port, dict)]
+
+
+def _port_named(node, name):
+    for port in _port_list(node):
+        if str(port.get("Name", "")).strip().casefold() == name:
+            return port
+    return None
 
 
 def order_masked_effect(main_node, combine):
-    """In the Combine ``combine``: move ``main_node``'s output from In to
-    Input 2 and what was on Input 2 (the terrain) to In, when the project has
-    them the other way round. Returns True when the copy was rewired."""
-    ports = combine.get("Ports")
-    if isinstance(ports, dict):
-        ports = ports.get("$values")
-    records = {}
-    for port in ports if isinstance(ports, list) else ():
-        if isinstance(port, dict) and isinstance(port.get("Record"), dict):
-            records[str(port.get("Name", "")).strip().casefold()] = port["Record"]
-    first, second = records.get("in"), records.get("input2")
-    if not first or not second:
+    """Wire the Combine ``combine`` as the bridge needs it: the terrain under
+    the effect (what feeds ``main_node``'s In) on In, ``main_node`` on Input 2,
+    so the Combine's Mask limits the effect. Handles a project with the two the
+    other way round and one with Input 2 left empty (the Rocky projects).
+    Returns True when the copy was rewired."""
+    main_in = _port_named(main_node, "in")
+    terrain = main_in.get("Record") if main_in else None
+    first, second = _port_named(combine, "in"), _port_named(combine, "input2")
+    if not isinstance(terrain, dict) or first is None or second is None:
         return False
-    main_id = main_node.get("Id")
-    if first.get("From") != main_id or second.get("From") == main_id:
-        return False
-    for key in ("From", "FromPort"):
-        first[key], second[key] = second.get(key), first.get(key)
-    return True
+    main_id, combine_id = main_node.get("Id"), combine.get("Id")
+    wanted = {"In": (terrain.get("From"), terrain.get("FromPort", "Out")),
+              "Input2": (main_id, "Out")}
+    changed = False
+    for port, (source, source_port) in ((first, wanted["In"]),
+                                        (second, wanted["Input2"])):
+        record = port.get("Record")
+        if isinstance(record, dict) and record.get("From") == source and \
+                record.get("FromPort", "Out") == source_port:
+            continue
+        port["Record"] = {"From": source, "To": combine_id,
+                          "FromPort": source_port, "ToPort": port.get("Name"),
+                          "IsValid": True}
+        changed = True
+    return changed
 
 
 def _prefixed(prefix, specs):
@@ -1403,8 +1482,11 @@ EROSION_SPECS = {"Erosion2": EROSION2_PARAMS, "Erosion": EROSION1_PARAMS,
                  "Thermal2": THERMAL2_PARAMS,
                  "Wizard2": WIZARD2_PARAMS, "Colorize": COLORIZE_PARAMS,
                  "Dunes": DUNES_PARAMS, "Glaciation": GLACIATION_PARAMS}
-EROSION_SPECS["Craggy"] = CRAGGY_PARAMS + _prefixed(
-    "Combine_", COMPANION_NODES["Craggy"][0][2])
+for _kind, _params in (("Craggy", CRAGGY_PARAMS), ("Fracture", FRACTURE_PARAMS),
+                       ("Outcrops", OUTCROPS_PARAMS), ("RockNoise", ROCKNOISE_PARAMS),
+                       ("Rockscape", ROCKSCAPE_PARAMS)):
+    EROSION_SPECS[_kind] = _params + _prefixed(
+        "Combine_", COMPANION_NODES[_kind][0][2])
 
 
 def spec_parts(kind):

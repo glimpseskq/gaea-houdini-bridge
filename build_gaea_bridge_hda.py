@@ -1,5 +1,6 @@
 """Build and install the GH-Bridge Houdini Digital Assets, one per Gaea node
 kind (see ASSETS): Gaea Erosion2 / Erosion / Wizard2 / Thermal2 / Craggy /
+Fracture / Outcrops / RockNoise / Rockscape /
 Dunes / Glaciation / Colorize Bridge.
 
 Run this from inside Houdini (Windows > Python Shell) after every update of the
@@ -103,6 +104,18 @@ ASSETS = {
     # mask input). One tab with both nodes' values; one output, the height.
     "Craggy": {"type_name": "gaea_craggy_bridge", "label": "Gaea Craggy Bridge",
                "node_name": None, "profile": "erosion"},
+    # Gaea 3 Rocky nodes: like Craggy, blended back by a Combine (its Mask = the
+    # bridge's mask); one tab with the node's and the Combine's values.
+    "Fracture": {"type_name": "gaea_fracture_bridge", "label": "Gaea Fracture Bridge",
+                 "node_name": None, "profile": "erosion"},
+    "Outcrops": {"type_name": "gaea_outcrops_bridge", "label": "Gaea Outcrops Bridge",
+                 "node_name": None, "profile": "erosion"},
+    "RockNoise": {"type_name": "gaea_rocknoise_bridge",
+                  "label": "Gaea RockNoise Bridge", "node_name": None,
+                  "profile": "erosion"},
+    "Rockscape": {"type_name": "gaea_rockscape_bridge",
+                  "label": "Gaea Rockscape Bridge", "node_name": None,
+                  "profile": "erosion"},
     # Gaea 3 sand dunes: Terrain, Wear and Sand outputs; Mask port = the mask.
     "Dunes": {"type_name": "gaea_dunes_bridge", "label": "Gaea Dunes Bridge",
               "node_name": None, "profile": "erosion"},
@@ -731,7 +744,9 @@ def _enum_label(token):
 # share a line with the next one, and values Gaea shows only in some modes.
 PANEL_STRIPS = {"Colorize": ("Mode", "TextureSource", "Style", "Mask", "Enhance"),
                 "Dunes": ("SandInMode",),
-                "Glaciation": ("Mode", "Direction", "Quality")}
+                "Glaciation": ("Mode", "Direction", "Quality"),
+                "Fracture": ("Shape", "Space"), "Outcrops": ("Type",),
+                "RockNoise": ("Style",), "Rockscape": ("Clusters", "Relief")}
 PANEL_NO_LABEL = {"Colorize": ("Mode", "Style"), "Glaciation": ("Mode",)}
 PANEL_JOIN_NEXT = {"Colorize": ("Bias", "Scale", "Offset", "HeightRange", "SlopeRange",
                                 "WarpSize", "Influence")}

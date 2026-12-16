@@ -4,7 +4,8 @@
 
 Ноды Houdini, которые отправляют HeightField в **Gaea 3**, собирают проект Gaea через
 `Gaea.Swarm.exe` (Gaea не открывается) и возвращают результат в Houdini: рельеф с
-масками (Erosion2, Erosion, Wizard2, Thermal2, Dunes, Glaciation, Craggy) или цветовую карту
+масками (Erosion2, Erosion, Wizard2, Thermal2, Dunes, Glaciation, Craggy, Fracture, Outcrops,
+RockNoise, Rockscape) или цветовую карту
 (Colorize).
 
 ```
@@ -22,7 +23,7 @@ HeightField ─▶ input_height.exr ─▶ Gaea: Import ─▶ Erosion2 / Dunes 
   по порядку все ноды-мосты выше, неизменённые берутся из кэша.
 - **Ноды рельефа с масками**: Erosion2 / Erosion / Wizard2 — Terrain, Flow, Wear,
   Sediment; Thermal2 — Terrain, Wear, Deposits; Dunes — Terrain, Wear, Sand;
-  Glaciation — Terrain, Flow, Wear; Craggy —
+  Glaciation — Terrain, Flow, Wear; Craggy, Fracture, Outcrops, RockNoise, Rockscape —
   Terrain. Маски готовы для HeightField-нод. Результат ложится точно на входной
   HeightField (положение, размер, разрешение), в каком бы разрешении ни собирала Gaea.
 - **Нода Colorize**: цветовая карта как текстурированный меш (или цвет точек) и как
@@ -49,9 +50,11 @@ HeightField ─▶ input_height.exr ─▶ Gaea: Import ─▶ Erosion2 / Dunes 
    ```python
    exec(open(r"C:/path/to/BridgeHGH/build_gaea_bridge_hda.py").read())
    ```
-   В меню Tab для SOP появятся восемь нод: **Gaea Erosion2 Bridge**, **Gaea Erosion
+   В меню Tab для SOP появятся двенадцать нод: **Gaea Erosion2 Bridge**, **Gaea Erosion
    Bridge**, **Gaea Wizard2 Bridge**, **Gaea Thermal2 Bridge**, **Gaea Craggy Bridge**,
-   **Gaea Dunes Bridge**, **Gaea Glaciation Bridge** и **Gaea Colorize Bridge**. Работают одинаково; каждая
+   **Gaea Dunes Bridge**, **Gaea Glaciation Bridge**, **Gaea Fracture Bridge**,
+   **Gaea Outcrops Bridge**, **Gaea RockNoise Bridge**, **Gaea Rockscape Bridge** и
+   **Gaea Colorize Bridge**. Работают одинаково; каждая
    показывает параметры своей ноды Gaea (Craggy — ещё и своего Combine).
 
 ## Проект Gaea (один раз)
@@ -64,7 +67,7 @@ HeightField ─▶ input_height.exr ─▶ Gaea: Import ─▶ Erosion2 / Dunes 
 | Erosion2 / Erosion / Wizard Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
 | Thermal Out / Wear / Deposits (без Flow) | `output_height` / `output_wear` / `output_sediment` |
 | Dunes Out / Wear / Sand | `output_height` / `output_wear` / `output_sand` |
-| Craggy → Combine (In ← Import рельефа, Input 2 ← Craggy, Mask ← Import маски) Out | `output_height` |
+| Craggy / Fracture / Outcrops / RockNoise / Rockscape → Combine (In ← Import рельефа, Input 2 ← Craggy, Mask ← Import маски) Out | `output_height` |
 | Glaciation Out / Wear / Flow | `output_height` / `output_wear` / `output_flow` |
 | Colorize Out | `output_colorize` |
 | Порт Colorize Texture (Tex Guide) ← вторая нода `Import` | читает `<Bridge Dir>/input_mask.exr` (вход 2; без входа порт остаётся пустым) |
@@ -82,7 +85,8 @@ HeightField ─▶ input_height.exr ─▶ Gaea: Import ─▶ Erosion2 / Dunes 
 2. Вкладка **Paths**, один раз: **Gaea Exe** = `Gaea.Swarm.exe` из Gaea 3 (общий для
    всех нод-мостов). Каждая нода сама находит свой проект (`erosion2.terrain`,
    `erosion.terrain`, `wizard2.terrain`, `thermal2.terrain`, `craggy.terrain`,
-   `dunes.terrain`, `glaciation.terrain`, `colorize.terrain`, иначе любой проект с этой нодой) в папке сцены
+   `dunes.terrain`, `glaciation.terrain`, `fracture.terrain`,
+   `outcrops.terrain`, `rocknoise.terrain`, `rockscape.terrain`, `colorize.terrain`, иначе любой проект с этой нодой) в папке сцены
    или рядом с `houdini_gaea_bridge.py`, включая подпапки. **Gaea Project** задавайте,
    только чтобы выбрать конкретный файл. **Check Paths** показывает, что используется.
 3. Нажмите **Build**. Если нод-мостов несколько подряд, нажмите **Build Chain** на
@@ -96,7 +100,7 @@ HeightField ─▶ input_height.exr ─▶ Gaea: Import ─▶ Erosion2 / Dunes 
   которых больше нет в сцене; **Clear All** удаляет все папки мостов (импорт
   очищается). Обе показывают список и спрашивают; удаляются только файлы моста.
 - **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **Dunes** / **Glaciation** /
-  **Colorize** —
+  **Fracture** / **Outcrops** / **RockNoise** / **Rockscape** / **Colorize** —
   *Use ... Template* открывает параметры ноды Gaea из проекта; **Read from Project**
   загружает их значения; *Auto Build on Change* пересобирает после каждой правки (нода
   заблокирована до импорта). Dunes: Emission и Removal неактивны, как в Gaea, —

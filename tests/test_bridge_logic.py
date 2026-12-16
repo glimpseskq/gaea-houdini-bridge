@@ -919,6 +919,27 @@ class Gaea3Tests(unittest.TestCase):
         node = ghb.find_erosion_node(ghb._load_project(copy), kind="Glaciation")
         self.assertEqual(node["Quality"], "Half")
 
+    def test_rocky_samples_put_the_effect_under_the_mask(self):
+        for kind in ghb.ROCKY_KINDS:
+            path, _ = self._sample(kind.lower())
+            cfg = ghb.BridgeConfig(bridge_dir=os.path.join(self.tmp, kind),
+                                   gaea_project=path, erosion_kind=kind,
+                                   use_template=True,
+                                   output_maps=ghb.output_maps_for_kind(kind),
+                                   erosion_params={"Seed": 7})
+            copy = ghb.template_build_path(cfg)
+            ghb.write_template_copy(cfg, copy)
+            cfg.gaea_project = copy
+            self.assertEqual(ghb.check_project_paths(cfg), [], kind)
+            data = ghb._load_project(copy)
+            main = ghb.find_erosion_node(data, kind=kind)
+            combine = ghb.find_companion_node(data, main, "Combine")
+            terrain = ghb._port_named(main, "in")["Record"]["From"]
+            self.assertEqual(ghb._port_named(combine, "in")["Record"]["From"], terrain)
+            self.assertEqual(ghb._port_named(combine, "input2")["Record"]["From"],
+                             main["Id"])
+            self.assertEqual(main["Seed"], 7)
+
     def test_colorize_guide_port_empty_without_input(self):
         path, _ = self._sample("colorize")
         for wired in (True, False):

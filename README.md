@@ -4,7 +4,8 @@
 
 Houdini nodes that send a HeightField to **Gaea 3**, build the Gaea project with
 `Gaea.Swarm.exe` (Gaea never opens) and bring the result back into Houdini: the
-terrain with its masks (Erosion2, Erosion, Wizard2, Thermal2, Dunes, Glaciation, Craggy) or a
+terrain with its masks (Erosion2, Erosion, Wizard2, Thermal2, Dunes, Glaciation, Craggy, Fracture, Outcrops,
+RockNoise, Rockscape) or a
 color map (Colorize).
 
 ```
@@ -22,7 +23,7 @@ Requirements: **Houdini 19.5+** (Indie / FX / Core; Python 3.7+, Qt5 or Qt6),
   builds every bridge node above in order, unchanged ones straight from the cache.
 - **Terrain nodes with masks**: Erosion2 / Erosion / Wizard2: Terrain, Flow, Wear,
   Sediment; Thermal2: Terrain, Wear, Deposits; Dunes: Terrain, Wear, Sand;
-  Glaciation: Terrain, Flow, Wear; Craggy:
+  Glaciation: Terrain, Flow, Wear; Craggy, Fracture, Outcrops, RockNoise, Rockscape:
   Terrain. Masks are ready for HeightField nodes. Results land exactly on the input
   HeightField (position, size, resolution), whatever Gaea builds at.
 - **Colorize node**: the color map as a textured mesh (or point colors) and as
@@ -48,10 +49,11 @@ Requirements: **Houdini 19.5+** (Indie / FX / Core; Python 3.7+, Qt5 or Qt6),
    ```python
    exec(open(r"C:/path/to/BridgeHGH/build_gaea_bridge_hda.py").read())
    ```
-   Eight nodes appear in the SOP Tab menu: **Gaea Erosion2 Bridge**, **Gaea Erosion
+   Twelve nodes appear in the SOP Tab menu: **Gaea Erosion2 Bridge**, **Gaea Erosion
    Bridge**, **Gaea Wizard2 Bridge**, **Gaea Thermal2 Bridge**, **Gaea Craggy
-   Bridge**, **Gaea Dunes Bridge**, **Gaea Glaciation Bridge** and **Gaea Colorize
-   Bridge**. They work the same;
+   Bridge**, **Gaea Dunes Bridge**, **Gaea Glaciation Bridge**, **Gaea Fracture Bridge**, **Gaea
+   Outcrops Bridge**, **Gaea RockNoise Bridge**, **Gaea Rockscape Bridge** and
+   **Gaea Colorize Bridge**. They work the same;
    each exposes its own Gaea node's parameters (Craggy: also its Combine's).
 
 ## Gaea project (once)
@@ -64,7 +66,7 @@ Export nodes named:
 | Erosion2 / Erosion / Wizard Out / Flow / Wear / Deposits | `output_height` / `output_flow` / `output_wear` / `output_sediment` |
 | Thermal Out / Wear / Deposits (no Flow) | `output_height` / `output_wear` / `output_sediment` |
 | Dunes Out / Wear / Sand | `output_height` / `output_wear` / `output_sand` |
-| Craggy → Combine (In ← terrain Import, Input 2 ← Craggy, Mask ← mask Import) Out | `output_height` |
+| Craggy / Fracture / Outcrops / RockNoise / Rockscape → Combine (In ← terrain Import, Input 2 ← Craggy, Mask ← mask Import) Out | `output_height` |
 | Glaciation Out / Wear / Flow | `output_height` / `output_wear` / `output_flow` |
 | Colorize Out | `output_colorize` |
 | Colorize Texture port (Tex Guide) ← second `Import` node | loads `<Bridge Dir>/input_mask.exr` (node input 2; unwired: port left empty) |
@@ -83,7 +85,8 @@ bridge folder. Each bridge node works in its own folder
 2. **Paths** tab, once: **Gaea Exe** = `Gaea.Swarm.exe` of Gaea 3 (shared by every
    bridge node). Each node finds its project by itself (`erosion2.terrain`,
    `erosion.terrain`, `wizard2.terrain`, `thermal2.terrain`, `craggy.terrain`,
-   `dunes.terrain`, `glaciation.terrain`, `colorize.terrain`, else any project with that node) in the
+   `dunes.terrain`, `glaciation.terrain`, `fracture.terrain`,
+   `outcrops.terrain`, `rocknoise.terrain`, `rockscape.terrain`, `colorize.terrain`, else any project with that node) in the
    scene folder or next to `houdini_gaea_bridge.py`, subfolders included. Set
    **Gaea Project** only to pick a specific file. **Check Paths** shows what is in use.
 3. Press **Build**. With several bridge nodes in a row, press **Build Chain** on the
@@ -98,7 +101,7 @@ Tabs (each has the same Build | Build Chain | Cancel row and Status):
   **Clear All** deletes every bridge folder (imports are cleared). Both list the
   folders and ask first; only files the bridge writes are deleted.
 - **Erosion** / **Wizard2** / **Thermal2** / **Craggy** / **Dunes** / **Glaciation** /
-  **Colorize** —
+  **Fracture** / **Outcrops** / **RockNoise** / **Rockscape** / **Colorize** —
   *Use ... Template* exposes the parameters of the project's Gaea node; **Read from
   Project** loads its values; *Auto Build on Change* rebuilds after every edit (the
   node is locked until the import). Dunes: Emission and Removal stay greyed out, as in
