@@ -62,8 +62,8 @@
               "Name": "output_height",
               "Position": {
                 "$id": "13",
-                "X": 25945.576,
-                "Y": 26132.656
+                "X": 25617.996,
+                "Y": 26127.617
               },
               "SaveDefinition": {
                 "$id": "14",
@@ -88,7 +88,7 @@
                     "Type": "PrimaryIn, Required",
                     "Record": {
                       "$id": "18",
-                      "From": 804,
+                      "From": 522,
                       "To": 475,
                       "FromPort": "Out",
                       "ToPort": "In",
@@ -126,8 +126,8 @@
               "NodeSize": "Standard",
               "Position": {
                 "$id": "22",
-                "X": 25945.576,
-                "Y": 26268.898
+                "X": 25617.996,
+                "Y": 26263.86
               },
               "RenderIntentOverride": "Mask",
               "SaveDefinition": {
@@ -153,7 +153,7 @@
                     "Type": "PrimaryIn, Required",
                     "Record": {
                       "$id": "27",
-                      "From": 804,
+                      "From": 522,
                       "To": 660,
                       "FromPort": "Wear",
                       "ToPort": "In",
@@ -191,8 +191,8 @@
               "NodeSize": "Standard",
               "Position": {
                 "$id": "31",
-                "X": 25945.576,
-                "Y": 26380.977
+                "X": 25617.996,
+                "Y": 26375.938
               },
               "RenderIntentOverride": "Mask",
               "SaveDefinition": {
@@ -218,7 +218,7 @@
                     "Type": "PrimaryIn, Required",
                     "Record": {
                       "$id": "36",
-                      "From": 804,
+                      "From": 522,
                       "To": 801,
                       "FromPort": "Sand",
                       "ToPort": "In",
@@ -288,18 +288,15 @@
                 "$values": []
               }
             },
-            "804": {
+            "522": {
               "$id": "45",
               "$type": "QuadSpinner.Gaea.Nodes.Dunes, Gaea.Nodes",
-              "FeatureScale": 561.59674,
-              "WindAzimuth": 82.24282,
-              "SandInMode": "Included",
-              "Id": 804,
+              "Id": 522,
               "Name": "Dunes",
               "Position": {
                 "$id": "46",
-                "X": 25116.861,
-                "Y": 26244.932
+                "X": 25134.191,
+                "Y": 26229.438
               },
               "Directives": [],
               "Ports": {
@@ -313,7 +310,7 @@
                     "Record": {
                       "$id": "49",
                       "From": 828,
-                      "To": 804,
+                      "To": 522,
                       "FromPort": "Out",
                       "ToPort": "In",
                       "IsValid": true
@@ -384,7 +381,7 @@
                     "Record": {
                       "$id": "57",
                       "From": 883,
-                      "To": 804,
+                      "To": 522,
                       "FromPort": "Out",
                       "ToPort": "Mask",
                       "IsValid": true
@@ -414,11 +411,11 @@
                 "$id": "62",
                 "Name": "Graph 1",
                 "Color": "Brass",
-                "ZoomFactor": 0.7937005259841005,
+                "ZoomFactor": 1.0000000000000009,
                 "ViewportLocation": {
                   "$id": "63",
-                  "X": 24534.537,
-                  "Y": 25915.004
+                  "X": 24527.59,
+                  "Y": 26005.15
                 }
               }
             ]
@@ -594,16 +591,21 @@
               "$id": "92",
               "Orbit": {
                 "$id": "93",
-                "X": -1.180001,
-                "Y": 3333.3333,
-                "Z": -0.64099956
+                "X": -6.1810017,
+                "Y": 3333.3352,
+                "Z": -0.5390022
+              },
+              "Settings": {
+                "$id": "94",
+                "X": 54.264503,
+                "Y": -1066.0364
               }
             },
             "Settings": {
-              "$id": "94",
+              "$id": "95",
               "RenderMode": "Realistic",
               "FogColor": {
-                "$id": "95",
+                "$id": "96",
                 "R": 0.54901963,
                 "G": 0.6,
                 "B": 0.69803923
@@ -613,13 +615,13 @@
           }
         },
         "BuildProfiles": {
-          "$id": "96"
+          "$id": "97"
         },
         "Annotations": {
-          "$id": "97",
+          "$id": "98",
           "Version": 1,
           "Items": {
-            "$id": "98",
+            "$id": "99",
             "$values": []
           }
         }
@@ -629,18 +631,18 @@
   "Id": "3bb48775",
   "Branch": 1,
   "Macros": {
-    "$id": "99",
+    "$id": "100",
     "$values": []
   },
   "Metadata": {
-    "$id": "100",
+    "$id": "101",
     "Name": "",
     "Description": "",
     "Version": "2.2.0.2",
     "Owner": "",
     "DateCreated": "2026-11-04 13:11:07Z",
     "DateLastBuilt": "2026-11-04 13:11:07Z",
-    "DateLastSaved": "2026-12-15 23:43:38Z",
+    "DateLastSaved": "2026-12-16 21:45:52Z",
     "ModifiedVersion": "3.0.0.3000"
   }
 }

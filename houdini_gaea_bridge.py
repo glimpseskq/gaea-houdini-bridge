@@ -80,7 +80,11 @@ DUNES_OUTPUT_MAPS = {"height": DEFAULT_OUTPUT_MAPS["height"],
 # Surface nodes (Craggy ...) change the height only: one output, no masks.
 HEIGHT_ONLY_OUTPUT_MAPS = {"height": DEFAULT_OUTPUT_MAPS["height"]}
 # Node kind -> the Export nodes its bridge expects (other kinds: DEFAULT_OUTPUT_MAPS).
+# Glaciation (Gaea 3): Out, Wear, Flow.
+GLACIATION_OUTPUT_MAPS = {layer: DEFAULT_OUTPUT_MAPS[layer]
+                          for layer in ("height", "flow", "wear")}
 KIND_OUTPUT_MAPS = {"Colorize": COLOR_OUTPUT_MAPS, "Dunes": DUNES_OUTPUT_MAPS,
+                    "Glaciation": GLACIATION_OUTPUT_MAPS,
                     "Thermal2": THERMAL_OUTPUT_MAPS, "Craggy": HEIGHT_ONLY_OUTPUT_MAPS}
 
 # Mask layers (everything but height) are normalized to 0..1 on import, and one of
@@ -164,6 +168,9 @@ class BridgeConfig:
     # Layer of the mask input to use: "auto" (mask, else height, else the only
     # volume) or a layer name.
     mask_input_layer: str = "auto"
+    # Whether the node's second input is wired. Kinds in DETACH_UNWIRED_MASK
+    # leave their mask port empty in the build copy when it is not.
+    mask_connected: bool = True
 
     # -- derived paths ----------------------------------------------------- #
 
@@ -1307,7 +1314,46 @@ DUNES_PARAMS = (
 
 # Kinds with defaults not all known for Gaea 3: their values are not pinned in
 # build copies, so a value left alone keeps Gaea's own default.
-UNPINNED_KINDS = ("Colorize", "Dunes")
+UNPINNED_KINDS = ("Colorize", "Dunes", "Glaciation")
+
+# Glaciation (QuadSpinner.Gaea.Nodes.Glaciation, Gaea 3.0, Simulate): glacial
+# carving. Ports In, Mask (the bridge's mask), AreaMask (left to the project);
+# outputs Out, Wear, Flow. Names, ranges and defaults from Gaea.Nodes.dll;
+# Glaciation.UpdateUI shows Spread / Width / Depth in Glaciation mode, nine
+# values in Crumble mode, Direction in both, and the last six in Flow Lines.
+GLACIATION_MODES = ("Glaciation", "Crumble", "FlowLines")
+GLACIATION_DIRECTIONS = ("X", "N", "E", "S", "W")
+GLACIATION_DOWNCUTTING = ("Destructive", "Pits", "Flows", "Rivers", "Riversx2",
+                          "Riversx4", "Flooding", "Floodingx2", "Flooding_x4")
+GLACIATION_QUALITY = ("Quarter", "Third", "Half", "Full")
+GLACIATION_PARAMS = (
+    ("Mode", "Mode", "Glaciation", "enum", "Glaciation", GLACIATION_MODES, None),
+    ("Strength", "Spread", "Glaciation", "float", 0.5, 0.0, 1.0),
+    ("Scale", "Width", "Glaciation", "float", 0.5, 0.0, 1.0),
+    ("Depth", "Depth", "Glaciation", "float", 0.3, 0.0, 1.0),
+    ("Duration", "Duration", "Glaciation", "float", 0.25, 0.0, 1.0),
+    ("CrumbleStrength", "Crumble Strength", "Glaciation", "float", 0.5, 0.0, 1.0),
+    ("Coverage", "Coverage", "Glaciation", "float", 0.75, 0.0, 1.0),
+    ("Horizontal", "Horizontal", "Glaciation", "float", 0.45, 0.0, 1.0),
+    ("Vertical", "Vertical", "Glaciation", "float", 0.0, -1.0, 1.0),
+    ("RockHardness", "Rock Hardness", "Glaciation", "float", 0.45, 0.0, 1.0),
+    ("Edge", "Edge", "Glaciation", "float", 0.45, 0.0, 1.0),
+    ("Downcutting", "Downcutting", "Glaciation", "float", 0.0, 0.0, 1.0),
+    ("CrumbleDepth", "Crumble Depth", "Glaciation", "float", 0.2, 0.0, 1.0),
+    ("Direction", "Direction", "Glaciation", "enum", "X", GLACIATION_DIRECTIONS, None),
+    ("Impact", "Impact", "Glaciation", "float", 0.1, 0.0, 1.0),
+    ("Width", "Width", "Glaciation", "float", 0.01, 0.0, 1.0),
+    ("FlowDepth", "Flow Depth", "Glaciation", "float", 0.2, 0.0, 1.0),
+    ("FlowDowncutting", "Flow Downcutting", "Glaciation", "enum", "Flows",
+     GLACIATION_DOWNCUTTING, None),
+    ("Quality", "Quality", "Glaciation", "enum", "Quarter", GLACIATION_QUALITY, None),
+    ("SmoothEdges", "Smooth Edges", "Glaciation", "bool", True, 0, 1),
+)
+
+# Colorize's Texture port ("Tex Guide"): fed from the bridge's second input; with
+# nothing wired the port is left empty in the build copy, as in Gaea, instead of
+# getting an all-white guide.
+DETACH_UNWIRED_MASK = ("Colorize",)
 
 # Further Gaea nodes of a bridge's project whose values sit in the same tab:
 # kind -> ((node kind, parameter name prefix, spec), ...). The prefix keeps the
@@ -1356,7 +1402,7 @@ def _prefixed(prefix, specs):
 EROSION_SPECS = {"Erosion2": EROSION2_PARAMS, "Erosion": EROSION1_PARAMS,
                  "Thermal2": THERMAL2_PARAMS,
                  "Wizard2": WIZARD2_PARAMS, "Colorize": COLORIZE_PARAMS,
-                 "Dunes": DUNES_PARAMS}
+                 "Dunes": DUNES_PARAMS, "Glaciation": GLACIATION_PARAMS}
 EROSION_SPECS["Craggy"] = CRAGGY_PARAMS + _prefixed(
     "Combine_", COMPANION_NODES["Craggy"][0][2])
 
@@ -1744,6 +1790,44 @@ def read_erosion_params(path, node_name="", kind="Erosion2"):
     return values
 
 
+def texture_guide_notes(wired, mask_info, coverage):
+    """Status lines about what Colorize's Texture port (Tex Guide) gets.
+
+    Without a guide Gaea textures the terrain's own height, so a guide that is
+    the height again (Auto falls back to 'height' when the input's 'mask' layer
+    is empty, e.g. a bridge's Terrain output) gives the very same pattern."""
+    if not wired:
+        return ["Texture Guide: not connected; Colorize uses the terrain itself."]
+    layer = mask_info.get("layer")
+    notes = ["Texture Guide: {} ({:.0%} non-zero).".format(
+        "layer '{}'".format(layer) if layer else mask_info.get("source", "?"),
+        coverage)]
+    if layer == "height":
+        notes.append(
+            "WARNING: the Texture Guide is a height layer: with the same terrain "
+            "the pattern is the same as without a guide. Connect a mask output "
+            "(Erosion2 Flow / Wear / Deposits, Dunes Sand ...) or set Texture "
+            "Guide Layer to a mask layer (flow, wear, sediment, sand).")
+    elif coverage < 1e-4:
+        notes.append("WARNING: the Texture Guide is empty (all 0) here.")
+    return notes
+
+
+def detach_mask_ports(data, config):
+    """Disconnect the main mask port(s) of the bridge's Gaea node (Colorize:
+    Texture). Returns the names of the ports that were connected."""
+    node = find_erosion_node(data, config.erosion_node, kind=config.erosion_kind)
+    ports = node.get("Ports", {})
+    ports = ports.get("$values", []) if isinstance(ports, dict) else ports or []
+    detached = []
+    for port in ports:
+        if isinstance(port, dict) and str(port.get("Name", "")).casefold() in \
+                MASK_PORT_NAMES and port.get("Record"):
+            port.pop("Record")
+            detached.append(port.get("Name"))
+    return detached
+
+
 def write_template_copy(config, destination):
     """Write a copy of the template with the Houdini Erosion2 values.
 
@@ -1788,6 +1872,10 @@ def write_template_copy(config, destination):
                     "{} file".format(label.lower())
                 if note not in changed:
                     changed.append(note)
+    # After the paths: the then unused Import still reads the bridge's mask file.
+    if config.erosion_kind in DETACH_UNWIRED_MASK and not config.mask_connected:
+        if detach_mask_ports(data, config):
+            changed.append("mask port left empty (no input)")
     # The bridge's Export nodes must write EXR into the output folder.
     fixed = False
     for export in _collect_nodes(data, "Export", []):
@@ -2762,7 +2850,10 @@ def _export_with_mask(source_node, config, use_cache, mask, extras=None):
                                 data_type=MASK_EXR_TYPE)
         extra_info[name] = dict(extras[name].info, file=os.path.basename(path))
     mask_info = dict(mask.info, file=config.mask_input_name, coverage=coverage)
+    guide_notes = (texture_guide_notes(mask.mask_input is not None, mask_info, coverage)
+                   if config.erosion_kind in DETACH_UNWIRED_MASK else [])
     write_manifest(config, signature, extra={
+        "texture_guide": guide_notes,
         "input_keys": keys,
         "mask": mask_info,
         "extra_masks": extra_info,
@@ -2781,10 +2872,14 @@ def _export_with_mask(source_node, config, use_cache, mask, extras=None):
         notes.append("Unchanged, not rewritten: {}.".format(" and ".join(
             "input" if name == "height" else name.replace("_", " ")
             for name in sorted(reuse))))
-    notes.append("Mask: {} ({:.0%} of the terrain).".format(
-        mask_info.get("layer") and "layer '{}'".format(mask_info["layer"])
-        or mask_info["source"], coverage))
-    if mask.mask_input is not None and coverage < 1e-4:
+    if config.erosion_kind in DETACH_UNWIRED_MASK:
+        notes += guide_notes
+    else:
+        notes.append("Mask: {} ({:.0%} of the terrain).".format(
+            mask_info.get("layer") and "layer '{}'".format(mask_info["layer"])
+            or mask_info["source"], coverage))
+    if mask.mask_input is not None and coverage < 1e-4 and \
+            config.erosion_kind not in DETACH_UNWIRED_MASK:
         notes.append("WARNING: the mask is empty here; Gaea won't change anything. "
                      "Check that it overlaps the terrain.")
     if info["max"] - info["min"] < 1e-6:
@@ -3083,8 +3178,28 @@ def _erosion_params_from_node(node):
             parm = node.parm(EROSION_PARM_PREFIX + name)
         if parm is not None:
             values[name] = _coerce_kind(
-                kind, parm.evalAsString() if kind == "enum" else parm.eval())
+                kind, menu_token(parm) if kind == "enum" else parm.eval())
     return values
+
+
+def menu_token(parm):
+    """The token of a menu parameter's current item. Button strips (and int
+    menus) hold the item's index; evalAsString may give the index too."""
+    value = parm.eval()
+    items = parm.menuItems() if hasattr(parm, "menuItems") else ()
+    if isinstance(value, int) and not isinstance(value, bool) and items:
+        if 0 <= value < len(items):
+            return items[value]
+    return parm.evalAsString()
+
+
+def set_menu_token(parm, token):
+    """Select ``token`` in a menu parameter (by index for int menus / strips)."""
+    items = tuple(parm.menuItems()) if hasattr(parm, "menuItems") else ()
+    if items and token in items and isinstance(parm.eval(), int):
+        parm.set(items.index(token))
+    else:
+        parm.set(token)
 
 
 def read_template_into_node(node, defaults=False):
@@ -3108,7 +3223,11 @@ def read_template_into_node(node, defaults=False):
             parm = node.parmTuple(EROSION_PARM_PREFIX + name)
         else:
             parm = node.parm(EROSION_PARM_PREFIX + name)
-        if parm is not None:
+        if parm is None:
+            continue
+        if erosion_types(erosion_kind).get(name) == "enum":
+            set_menu_token(parm, value)
+        else:
             parm.set(int(value) if isinstance(value, bool) else value)
     if node.parm("_ero_loaded") is not None:
         node.parm("_ero_loaded").set(1)
@@ -3571,6 +3690,7 @@ def config_from_node(node):
     config = BridgeConfig.load(overrides=overrides_from_node(node))
     apply_shared_paths(config)
     resolve_project(config)
+    config.mask_connected = node_input(node, 1) is not None
     return config
 
 
@@ -3621,17 +3741,61 @@ def node_input(node, index):
     return inputs[index] if index < len(inputs) else None
 
 
+def input_connection(node, index):
+    """(upstream node, its output index) wired into input ``index``, or
+    (None, 0). The output matters for multi-output nodes: a bridge's Wear
+    output is output 2 of the same node as its Terrain."""
+    for connection in node.inputConnections():
+        if connection.inputIndex() == index:
+            return connection.inputNode(), connection.outputIndex()
+    return None, 0
+
+
+class WiredInputs:
+    """The geometry sources wired into a node's inputs, as nodes whose output 0
+    is exactly what is wired: node.geometry() reads output 0 only, so an input
+    fed from another output (a bridge's Flow / Wear / Sand) gets a temporary
+    Null wired to that output. Context manager: the Nulls are deleted on exit."""
+
+    def __init__(self, node):
+        self.node = node
+        self.nulls = []
+
+    def __enter__(self):
+        return self
+
+    def get(self, index):
+        upstream, output = input_connection(self.node, index)
+        if upstream is None or output == 0:
+            return upstream
+        null = _create_node_from_candidates(
+            self.node.parent(), ("null",), "gaea_bridge_input{}".format(index))
+        self.nulls.append(null)
+        null.setInput(0, upstream, output)
+        return null
+
+    def __exit__(self, *exc):
+        for null in reversed(self.nulls):
+            try:
+                null.destroy()
+            except Exception:
+                pass
+
+
 def export_from_node(node, use_cache=True):
     """Export the HDA node's first input (terrain), second input (mask) and the
-    node kind's extra mask inputs (Thermal2: third input, Sediment Removal)."""
-    source = node_input(node, 0)
-    if source is None:
-        raise RuntimeError("Connect a HeightField into the Gaea bridge node's input.")
+    node kind's extra mask inputs (Thermal2: third input, Sediment Removal),
+    each from the output it is wired to."""
     config = config_from_node(node)
-    extras = {spec[0]: node_input(node, spec[2])
-              for spec in extra_mask_inputs(config.erosion_kind)}
-    return export_for_gaea(source, config, use_cache=use_cache,
-                           mask_node=node_input(node, 1), extra_mask_nodes=extras)
+    with WiredInputs(node) as wired:
+        source = wired.get(0)
+        if source is None:
+            raise RuntimeError(
+                "Connect a HeightField into the Gaea bridge node's input.")
+        extras = {spec[0]: wired.get(spec[2])
+                  for spec in extra_mask_inputs(config.erosion_kind)}
+        return export_for_gaea(source, config, use_cache=use_cache,
+                               mask_node=wired.get(1), extra_mask_nodes=extras)
 
 
 # Nodes the pre-HDA import created next to the bridge node; superseded by the
@@ -3744,6 +3908,8 @@ def import_into_node(node, config=None, set_display=True):
                     "Color) and as color_r / color_g / color_b layers on output 2.")
     if tint:
         message += "  Tint map loaded (Tint tab > Show / Hide Tint)."
+    for note in manifest.get("texture_guide") or ():
+        message += "  " + note
     if removed:
         message += "  Removed old import nodes: {}.".format(", ".join(removed))
     return {"node": node, "imported": imported, "skipped": skipped,
