@@ -4437,6 +4437,20 @@ def _node_name(key):
     return node.name() if node is not None else "(deleted node)"
 
 
+def focus_bridge_node(node):
+    """Make ``node`` the current, only selected node (the Parameter pane and
+    network editors follow it), outside the undo history. UI sessions only."""
+    import hou
+
+    if node is None or not hou.isUIAvailable():
+        return
+    try:
+        with hou.undos.disabler():
+            node.setCurrent(True, clear_all_selected=True)
+    except Exception:  # noqa: BLE001 - focus is cosmetic
+        pass
+
+
 def _finish_chain(chain, ok, error=None):
     """Unlock the chain's nodes, forget the chain and report on its owner."""
     import hou
@@ -4475,6 +4489,7 @@ def _finish_chain(chain, ok, error=None):
             stopped, elapsed, reason, "  Done before: {}.".format(steps) if steps else "")
     if owner is not None:
         _set_status(owner, message)
+        focus_bridge_node(owner)  # back on the node Build Chain was run from
     callback = chain.get("on_done")
     if callback is not None:
         _call_done(callback, ok)
@@ -4526,6 +4541,7 @@ def _chain_step(chain, ok, wait):
     if target is None:
         _finish_chain(chain, False, "the node was deleted")
         return
+    focus_bridge_node(target)  # follow the chain from bridge node to bridge node
     owner = hou.nodeBySessionId(chain["owner"])
     progress = "Build Chain {}/{}: {}...".format(
         chain["index"] + 1, len(chain["keys"]), target.name())
