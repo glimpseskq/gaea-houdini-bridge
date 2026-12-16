@@ -19,8 +19,8 @@
               "Name": "File",
               "Position": {
                 "$id": "7",
-                "X": 24509.84,
-                "Y": 26187.252
+                "X": 24370.84,
+                "Y": 26181.252
               },
               "Directives": [],
               "Ports": {
@@ -181,12 +181,20 @@
                     "Name": "Texture",
                     "DisplayName": "Tex Guide",
                     "Type": "In",
+                    "Record": {
+                      "$id": "31",
+                      "From": 881,
+                      "To": 576,
+                      "FromPort": "Out",
+                      "ToPort": "Texture",
+                      "IsValid": true
+                    },
                     "Parent": {
                       "$ref": "21"
                     }
                   },
                   {
-                    "$id": "31",
+                    "$id": "32",
                     "Name": "Height",
                     "DisplayName": "Terrain",
                     "Type": "In",
@@ -195,7 +203,7 @@
                     }
                   },
                   {
-                    "$id": "32",
+                    "$id": "33",
                     "Name": "Custom",
                     "DisplayName": "Custom",
                     "Type": "In",
@@ -204,7 +212,7 @@
                     }
                   },
                   {
-                    "$id": "33",
+                    "$id": "34",
                     "Name": "Boundary",
                     "DisplayName": "Boundary",
                     "Type": "Out",
@@ -215,29 +223,70 @@
                 ]
               },
               "Modifiers": {
-                "$id": "34",
+                "$id": "35",
+                "$values": []
+              }
+            },
+            "881": {
+              "$id": "36",
+              "$type": "QuadSpinner.Gaea.Nodes.Import, Gaea.Nodes",
+              "Filename": "C:\\Temp\\gh_bridge\\input_height.exr",
+              "AllowUnclamped": true,
+              "Id": 881,
+              "Name": "File",
+              "Position": {
+                "$id": "37",
+                "X": 24370.84,
+                "Y": 26300.752
+              },
+              "Directives": [],
+              "Ports": {
+                "$id": "38",
+                "$values": [
+                  {
+                    "$id": "39",
+                    "Name": "In",
+                    "DisplayName": "In",
+                    "Type": "PrimaryIn",
+                    "Parent": {
+                      "$ref": "36"
+                    }
+                  },
+                  {
+                    "$id": "40",
+                    "Name": "Out",
+                    "DisplayName": "Out",
+                    "Type": "PrimaryOut",
+                    "Parent": {
+                      "$ref": "36"
+                    }
+                  }
+                ]
+              },
+              "Modifiers": {
+                "$id": "41",
                 "$values": []
               }
             }
           },
           "Groups": {
-            "$id": "35"
+            "$id": "42"
           },
           "Notes": {
-            "$id": "36"
+            "$id": "43"
           },
           "GraphTabs": {
-            "$id": "37",
+            "$id": "44",
             "$values": [
               {
-                "$id": "38",
+                "$id": "45",
                 "Name": "Graph 1",
                 "Color": "Brass",
                 "ZoomFactor": 1.0000000000000009,
                 "ViewportLocation": {
-                  "$id": "39",
-                  "X": 24169.48,
-                  "Y": 26060.717
+                  "$id": "46",
+                  "X": 24117.48,
+                  "Y": 26052.717
                 }
               }
             ]
@@ -246,52 +295,52 @@
           "Height": 2500.0,
           "Ratio": 0.5,
           "Regions": {
-            "$id": "40",
+            "$id": "47",
             "$values": []
           }
         },
         "Automation": {
-          "$id": "41",
+          "$id": "48",
           "Bindings": {
-            "$id": "42",
+            "$id": "49",
             "$values": []
           },
           "Expressions": {
-            "$id": "43"
+            "$id": "50"
           },
           "Variables": {
-            "$id": "44",
+            "$id": "51",
             "OutHeight": {
-              "$id": "45",
+              "$id": "52",
               "Name": "OutHeight",
               "ExtraData": "2"
             },
             "InHeight": {
-              "$id": "46",
+              "$id": "53",
               "Order": 1,
               "Name": "InHeight",
               "ExtraData": "1"
             },
             "OutFlow": {
-              "$id": "47",
+              "$id": "54",
               "Order": 2,
               "Name": "OutFlow",
               "ExtraData": "2"
             },
             "OutWear": {
-              "$id": "48",
+              "$id": "55",
               "Order": 3,
               "Name": "OutWear",
               "ExtraData": "2"
             },
             "OutDeposit": {
-              "$id": "49",
+              "$id": "56",
               "Order": 4,
               "Name": "OutDeposit",
               "ExtraData": "2"
             },
             "Duration": {
-              "$id": "50",
+              "$id": "57",
               "Order": 5,
               "Name": "Duration",
               "Value": 10.0,
@@ -301,7 +350,7 @@
               "Default": 0.0
             },
             "Seed": {
-              "$id": "51",
+              "$id": "58",
               "Order": 6,
               "Name": "Seed",
               "Value": 33285,
@@ -311,7 +360,7 @@
               "Default": 0
             },
             "CoarseSedimentsDischargeAmount": {
-              "$id": "52",
+              "$id": "59",
               "Order": 7,
               "Name": "CoarseSedimentsDischargeAmount",
               "Value": 0.0,
@@ -321,7 +370,7 @@
               "Default": 0.0
             },
             "ShapeSharpness": {
-              "$id": "53",
+              "$id": "60",
               "Order": 8,
               "Name": "ShapeSharpness",
               "Value": 0.6,
@@ -331,7 +380,7 @@
               "Default": 0.0
             },
             "ShapeDetailScale": {
-              "$id": "54",
+              "$id": "61",
               "Order": 9,
               "Name": "ShapeDetailScale",
               "Value": 0.25,
@@ -341,7 +390,7 @@
               "Default": 0.0
             },
             "Duration_363": {
-              "$id": "55",
+              "$id": "62",
               "Order": 15,
               "Name": "Duration_363",
               "Value": 10.0,
@@ -351,7 +400,7 @@
               "Default": 10.0
             },
             "ErosionScale": {
-              "$id": "56",
+              "$id": "63",
               "Order": 16,
               "Name": "ErosionScale",
               "Value": 0.0,
@@ -363,66 +412,66 @@
           }
         },
         "BuildDefinition": {
-          "$id": "57",
+          "$id": "64",
           "Mode": {
-            "$id": "58",
+            "$id": "65",
             "Type": "Standard"
           },
           "Scope": {
-            "$id": "59"
+            "$id": "66"
           },
           "Sizing": {
-            "$id": "60",
+            "$id": "67",
             "Resolution": 2048,
             "BakeResolution": 2048,
             "BucketResolution": 2048,
             "EdgeBlending": 0.25
           },
           "Tiles": {
-            "$id": "61",
+            "$id": "68",
             "Resolution": 1024,
             "CountPerAxis": 2,
             "Naming": {
-              "$id": "62",
+              "$id": "69",
               "ZeroIndex": true,
               "Pattern": "_y%Y%_x%X%"
             }
           },
           "Output": {
-            "$id": "63",
+            "$id": "70",
             "Destination": "<Builds>\\[Filename]\\[+++]",
             "OrganizeFiles": "NodeSubFolder",
             "ColorSpace": "sRGB"
           },
           "Runtime": {
-            "$id": "64"
+            "$id": "71"
           }
         },
         "State": {
-          "$id": "65",
+          "$id": "72",
           "BakeResolution": 2048,
           "PreviewResolution": 1024,
-          "SelectedNode": 576,
+          "SelectedNode": -1,
           "NodeBookmarks": {
-            "$id": "66",
+            "$id": "73",
             "$values": []
           },
           "Viewport": {
-            "$id": "67",
+            "$id": "74",
             "Camera": {
-              "$id": "68",
+              "$id": "75",
               "Orbit": {
-                "$id": "69",
+                "$id": "76",
                 "X": 3.5840008,
                 "Y": 2777.7778,
                 "Z": -0.87500024
               }
             },
             "Settings": {
-              "$id": "70",
+              "$id": "77",
               "RenderMode": "Realistic",
               "FogColor": {
-                "$id": "71",
+                "$id": "78",
                 "R": 0.54901963,
                 "G": 0.6,
                 "B": 0.69803923
@@ -432,13 +481,13 @@
           }
         },
         "BuildProfiles": {
-          "$id": "72"
+          "$id": "79"
         },
         "Annotations": {
-          "$id": "73",
+          "$id": "80",
           "Version": 1,
           "Items": {
-            "$id": "74",
+            "$id": "81",
             "$values": []
           }
         }
@@ -448,18 +497,18 @@
   "Id": "3bb48775",
   "Branch": 1,
   "Macros": {
-    "$id": "75",
+    "$id": "82",
     "$values": []
   },
   "Metadata": {
-    "$id": "76",
+    "$id": "83",
     "Name": "",
     "Description": "",
     "Version": "2.2.0.2",
     "Owner": "",
     "DateCreated": "2026-11-04 13:11:07Z",
     "DateLastBuilt": "2026-11-04 13:11:07Z",
-    "DateLastSaved": "2026-12-15 22:44:50Z",
+    "DateLastSaved": "2026-12-16 21:47:35Z",
     "ModifiedVersion": "3.0.0.3000"
   }
 }

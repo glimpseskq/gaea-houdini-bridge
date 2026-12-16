@@ -1,16 +1,17 @@
-"""Build and install the GH-Bridge Houdini Digital Assets: ``gaea_erosion_bridge``
-(Gaea Erosion2 Bridge) and ``gaea_erosion1_bridge`` (Gaea Erosion Bridge, for the
-older Erosion node), one per Gaea erosion node kind.
+"""Build and install the GH-Bridge Houdini Digital Assets, one per Gaea node
+kind (see ASSETS): Gaea Erosion2 / Erosion / Wizard2 / Thermal2 / Craggy /
+Dunes / Glaciation / Colorize Bridge.
 
-Run this from inside Houdini (Windows > Python Shell, or a Python Source Editor)
-after every update of the bridge. It builds a SOP subnet with the import network,
-promotes the GH-Bridge UI, turns it into an HDA and installs it, so the node shows
-up as ``gaea_erosion_bridge`` in the TAB menu.
+Run this from inside Houdini (Windows > Python Shell) after every update of the
+bridge (Houdini 19.5+, Python 3.7+):
 
     exec(open(r"C:/.../build_gaea_bridge_hda.py").read())
 
-The node's buttons call ``houdini_gaea_bridge``, so make sure that module is on
-Houdini's Python path (see README). The HDA never touches Gaea licensing.
+houdini_gaea_bridge.py must be on Houdini's Python path (PYTHONPATH in
+houdini.env, see README); when this script runs with __file__ set, the module
+next to it is found too. The module's folder is also stored in the HDAs' scripts
+as a fallback. The HDA never touches Gaea licensing. This file is ASCII only: exec(open(...).read()) decodes it with the
+Windows code page.
 
 Inside the asset
 ----------------
@@ -19,33 +20,57 @@ stores the found Gaea files (and the height encoding / mask peaks) in hidden
 parameters; the network below reads them, so every mask setting on the node works
 live, without re-importing:
 
-    input ─┬─────────────────────────────────────────────────────┐
-           └ Gaea height → flow → wear → sediment (file nodes)     │
-             → gaea_to_footprint (over the input's position/size)  │
-             → to_input_grid (Keep Input Resolution: the input's   │
-               voxel size and resolution) → height from input?     │
-             → process (VEX: height scale; per mask normalize,     │
-               remap, gamma, invert, strength) → blur per mask     │
-             ├→ Show Mask into "mask", drop masks ── switch → output 1 "Terrain"
-             ├→ flow into "mask", drop the rest ──── switch → output 2 "Flow"
-             ├→ wear into "mask", drop the rest ──── switch → output 3 "Wear"
-             └→ sediment into "mask", drop the rest ─ switch → output 4 "Sediment"
+    input -+-------------------------------------------------------+
+           +- Gaea height, flow, wear, sediment, sand (file nodes) |
+              -> gaea_to_footprint (over the input's position/size)|
+              -> to_input_grid (Keep Input Resolution: the input's |
+                 voxel size and resolution) -> height from input?  |
+              -> process (VEX: height scale; per mask normalize,   |
+                 remap, gamma, invert, strength) -> blur per mask  |
+              +-> Show Mask into "mask", drop masks -> switch -> output 1 "Terrain"
+              +-> each mask into "mask", drop the rest -> switch -> outputs 2..
 
-Outputs 2-4 have the same layout as output 1 (height + mask), so each plugs
+Mask outputs have the same layout as output 1 (height + mask), so each plugs
 straight into the Mask input of HeightField nodes.
 """
 
 import importlib
 import os
+import sys
 
 import hou
 
-import houdini_gaea_bridge as ghb
+
+def _bridge_folder():
+    """Folder of this script, or None when run by exec() without __file__."""
+    path = globals().get("__file__")
+    return os.path.dirname(os.path.abspath(path)) if path else None
+
+
+try:
+    import houdini_gaea_bridge as ghb
+except ImportError:
+    _here = _bridge_folder()
+    if not _here or not os.path.isfile(os.path.join(_here, "houdini_gaea_bridge.py")):
+        raise ImportError(
+            "GH-Bridge: houdini_gaea_bridge.py is not on Houdini's Python path. Add "
+            "the BridgeHGH folder to PYTHONPATH in this Houdini version's houdini.env "
+            "(see README) and restart Houdini.")
+    sys.path.append(_here)
+    import houdini_gaea_bridge as ghb
 
 # Rebuilding the HDAs after an update must also bring in the updated module:
 # Python keeps the version imported earlier in this Houdini session, and the
 # new buttons would call functions it doesn't have yet.
 ghb = importlib.reload(ghb)
+
+# The module's folder, stored in every script of the HDAs: a new Houdini session
+# (or another Houdini version) finds the module without houdini.env. Appended,
+# so a houdini_gaea_bridge on PYTHONPATH still wins.
+MODULE_DIR = os.path.dirname(os.path.abspath(ghb.__file__)).replace("\\", "/")
+PATH_PRELUDE = ("import sys\n"
+                "if {0!r} not in sys.path:\n"
+                "    sys.path.append({0!r})\n").format(MODULE_DIR)
 
 
 # One HDA per Gaea erosion node. The Erosion2 type name stays "gaea_erosion_bridge"
@@ -61,10 +86,11 @@ ASSETS = {
     # a texture on a polygon mesh and as color_r/g/b layers; the height is the
     # input's. Gaea 3's Colorize replaced SuperColor: the type name stays
     # "gaea_supercolor_bridge" so nodes in saved scenes keep their definition.
-    # Only the height goes to Gaea (no mask input).
+    # Input 2 feeds Colorize's Texture port (Tex Guide): any mask (Dunes Sand,
+    # Erosion Flow, a Houdini noise); left unwired, the port stays empty.
     "Colorize": {"type_name": "gaea_supercolor_bridge",
                  "label": "Gaea Colorize Bridge", "node_name": "gaea_colorize_bridge",
-                 "profile": "color", "mask_input": False},
+                 "profile": "color"},
     # Talus erosion: same as the erosion bridges, but only Wear and Deposits
     # (no Flow), so three outputs: Terrain, Wear, Deposits.
     "Thermal2": {"type_name": "gaea_thermal2_bridge", "label": "Gaea Thermal2 Bridge",
@@ -80,6 +106,10 @@ ASSETS = {
     # Gaea 3 sand dunes: Terrain, Wear and Sand outputs; Mask port = the mask.
     "Dunes": {"type_name": "gaea_dunes_bridge", "label": "Gaea Dunes Bridge",
               "node_name": None, "profile": "erosion"},
+    # Gaea 3 glacial carving: Terrain, Wear and Flow outputs; Mask port = the mask.
+    "Glaciation": {"type_name": "gaea_glaciation_bridge",
+                   "label": "Gaea Glaciation Bridge", "node_name": None,
+                   "profile": "erosion"},
 }
 ASSET_TYPE_NAME = ASSETS["Erosion2"]["type_name"]
 ASSET_LABEL = ASSETS["Erosion2"]["label"]
@@ -115,7 +145,7 @@ def _mask_layers(node_kind):
 
 # Nodes whose outputs are labelled with Gaea's own port names (Thermal2:
 # "Deposits"); the older bridges keep their labels (Sediment).
-GAEA_LABEL_KINDS = ("Thermal2", "Wizard2", "Dunes")
+GAEA_LABEL_KINDS = ("Thermal2", "Wizard2", "Dunes", "Glaciation")
 
 
 def _mask_label(node_kind, layer):
@@ -133,7 +163,7 @@ def _input_labels(node_kind, color):
     """The bridge node's input labels: terrain, main mask, extra masks."""
     if not _has_mask_input(node_kind):
         return ("HeightField",)
-    labels = ["HeightField", "Texture mask (optional)" if color else (
+    labels = ["HeightField", "Texture Guide (optional)" if color else (
         "Area Mask (optional)" if node_kind == "Thermal2" else "Mask (optional)")]
     labels += ["{} mask (optional)".format(spec[4])
                for spec in ghb.extra_mask_inputs(node_kind)]
@@ -292,6 +322,12 @@ OPEN_CALLBACK = r"""
 import houdini_gaea_bridge as ghb
 ghb.open_in_gaea(ghb.config_from_node(kwargs['node']))
 """.strip()
+
+# Every callback and event script starts with the module path (PATH_PRELUDE).
+for _name, _code in list(globals().items()):
+    if _name.endswith(("_CALLBACK", "_SCRIPT")) and isinstance(_code, str) \
+            and "houdini_gaea_bridge" in _code:
+        globals()[_name] = PATH_PRELUDE + _code
 
 
 # --------------------------------------------------------------------------- #
@@ -578,7 +614,7 @@ def _colored_mesh(subnet, source, layered, file_parm, prefix=""):
     _setp(shader, "basecolor_useTexture", 1)
     _setp(shader, "basecolor_texture", 'chs("../../_{}_file")'.format(file_parm),
           expression=True)
-    _setp(shader, "rough", 1.0, required=False)
+    _setp(shader, "rough", 0.85, required=False)  # matte in the viewport
     _setp(shader, "metallic", 0.0, required=False)
     _setp(shader, "reflect", 0.0, required=False)
     assign = subnet.createNode("material", prefix + "assign_color")
@@ -675,9 +711,16 @@ def _mask_folder(layer, label, help_text):
     return folder
 
 
+# Menu labels Gaea writes differently from its tokens.
+ENUM_LABELS = {"Riversx2": "Rivers x2", "Riversx4": "Rivers x4",
+               "Floodingx2": "Flooding x2", "Flooding_x4": "Flooding x4"}
+
+
 def _enum_label(token):
     """"ErosionStrength" -> "Erosion Strength"; capitals in a row stay
     together ("CLUT", "SatMaps" -> "Sat Maps"); "Natural2" -> "Natural 2"."""
+    if token in ENUM_LABELS:
+        return ENUM_LABELS[token]
     return "".join(" " + c if i and ((c.isupper() and token[i - 1].islower())
                                      or (c.isdigit() and token[i - 1].isalpha())) else c
                    for i, c in enumerate(token))
@@ -687,8 +730,9 @@ def _enum_label(token):
 # of buttons, enums without a label (Gaea's HorizontalListNoLabel), values that
 # share a line with the next one, and values Gaea shows only in some modes.
 PANEL_STRIPS = {"Colorize": ("Mode", "TextureSource", "Style", "Mask", "Enhance"),
-                "Dunes": ("SandInMode",)}
-PANEL_NO_LABEL = {"Colorize": ("Mode", "Style")}
+                "Dunes": ("SandInMode",),
+                "Glaciation": ("Mode", "Direction", "Quality")}
+PANEL_NO_LABEL = {"Colorize": ("Mode", "Style"), "Glaciation": ("Mode",)}
 PANEL_JOIN_NEXT = {"Colorize": ("Bias", "Scale", "Offset", "HeightRange", "SlopeRange",
                                 "WarpSize", "Influence")}
 # Button strips hold the item's index, not its token: conditions compare indices.
@@ -713,6 +757,23 @@ PANEL_HIDE_WHEN = {"Colorize": {
     "SlopeRange": _QUICK_MASK_ONLY, "SlopeFalloff": _QUICK_MASK_ONLY,
     "WarpSize": _QUICK_MASK_ONLY, "WarpStrength": _QUICK_MASK_ONLY,
 }}
+
+
+def _glaciation_hide(*modes):
+    """Hide a Glaciation value unless Mode is one of ``modes``."""
+    return "{ " + " ".join("ero_Mode != {}".format(_item(ghb.GLACIATION_MODES, mode))
+                           for mode in modes) + " }"
+
+
+# Glaciation.UpdateUI: three groups by Mode; Direction in Glaciation and Crumble.
+PANEL_HIDE_WHEN["Glaciation"] = dict(
+    [(name, _glaciation_hide("Glaciation")) for name in ("Strength", "Scale", "Depth")]
+    + [(name, _glaciation_hide("Crumble")) for name in (
+        "Duration", "CrumbleStrength", "Coverage", "Horizontal", "Vertical",
+        "RockHardness", "Edge", "Downcutting", "CrumbleDepth")]
+    + [("Direction", _glaciation_hide("Glaciation", "Crumble"))]
+    + [(name, _glaciation_hide("FlowLines")) for name in (
+        "Impact", "Width", "FlowDepth", "FlowDowncutting", "Quality", "SmoothEdges")])
 
 
 # Values Gaea greys out because the bridge leaves the port they act on empty.
@@ -1020,14 +1081,22 @@ def _build_parm_template_group(node_kind="Erosion2"):
         "Export Resolution stays relative to each node's own input."))
     mask_layer = hou.StringParmTemplate(
         "mask_input_layer", "Mask Input Layer", 1, default_value=("auto",),
-        menu_items=("auto", "mask", "height"),
-        menu_labels=("Auto", "mask", "height"),
+        menu_items=("auto", "mask", "height", "flow", "wear", "sediment", "sand"),
+        menu_labels=("Auto", "mask", "height", "flow", "wear", "sediment", "sand"),
         menu_type=hou.menuType.StringReplace,
         help="Which layer of the second input (Mask) goes to Gaea. Auto: 'mask' if "
              "it has values, else 'height' stretched to 0..1 (a noise HeightField "
              "works as a mask), else the only volume. Plain geometry (no volumes) "
              "becomes a mask with Mask by Object. Without a second input the mask "
              "is white everywhere.")
+    if ASSETS[node_kind]["profile"] == "color":
+        mask_layer.setLabel("Texture Guide Layer")
+        mask_layer.setHelp(
+            "Which layer of the second input goes to Colorize's Texture port (Tex "
+            "Guide): 'mask' of another bridge's output (Dunes Sand, Erosion Flow...), "
+            "a layer by name, or a Houdini HeightField / noise (Auto: 'mask' if it has "
+            "values, else 'height' stretched to 0..1). Without a second input the "
+            "port is left empty, as in Gaea.")
     if _has_mask_input(node_kind):
         bridge.addParmTemplate(mask_layer)
 
@@ -1292,7 +1361,7 @@ def build(install_dir=None, node_kind="Erosion2"):
 
         definition.setComment(
             "GH-Bridge: file-based Gaea<->Houdini bridge (manual GUI build). "
-            "Requires houdini_gaea_bridge.py on the Python path.")
+            "Module: {}/houdini_gaea_bridge.py.".format(MODULE_DIR))
         definition.save(hda_path, asset)
 
         hou.hda.installFile(hda_path)
